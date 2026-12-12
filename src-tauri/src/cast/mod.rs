@@ -350,7 +350,9 @@ pub fn current() -> Option<(u64, Source)> {
 }
 
 pub fn status(session: u64) -> Status {
+    eprintln!("DBG {:?} status: reading the player", std::time::SystemTime::now());
     let player = control::state();
+    eprintln!("DBG {:?} status: read", std::time::SystemTime::now());
     let (volume, muted) = control::volume(&player);
     let mut status = Status { state: PlayState::Idle, time_ms: 0, length_ms: 0, volume: volume.min(1.0), muted, error: None };
     let mut slot = lock(&SESSION);

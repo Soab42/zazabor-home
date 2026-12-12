@@ -680,10 +680,13 @@ pub(crate) mod tests {
 
     /// Plays `location` for `secs` (with the page's frame route counting the pictures), then stops.
     pub(crate) fn play_for(location: &str, secs: u64) -> Played {
+        eprintln!("DBG {:?} play_for: opening", std::time::SystemTime::now());
         open(location.to_string(), 640, 360, 0).unwrap();
+        eprintln!("DBG {:?} play_for: opened", std::time::SystemTime::now());
         let (mut after, mut frames) = (0, 0);
         let started = std::time::Instant::now();
         while started.elapsed() < Duration::from_secs(secs) {
+            eprintln!("DBG {:?} play_for: waiting for a frame after {after}", std::time::SystemTime::now());
             let response = frame::response(after);
             if response.status() == StatusCode::OK {
                 let body = response.body();
@@ -691,7 +694,9 @@ pub(crate) mod tests {
                 frames += 1;
             }
         }
+        eprintln!("DBG {:?} play_for: snapshot", std::time::SystemTime::now());
         let state = snapshot();
+        eprintln!("DBG {:?} play_for: stopping", std::time::SystemTime::now());
         stop_player();
         Played { frames, playing: state.playing, video_width: state.video_width, state: format!("{state:?}") }
     }
