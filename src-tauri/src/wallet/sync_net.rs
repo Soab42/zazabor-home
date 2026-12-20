@@ -98,8 +98,23 @@ impl Invite {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "t")]
 enum Msg {
-    Hello { device: String, name: String, schema: i64 },
-    Welcome { device: String, name: String, schema: i64 },
+    /// `have`: how far this side has applied the other's rows (`sync_peers.received`), so the
+    /// other sends from there even when it thinks it sent more: a batch taken by a copy of this
+    /// ledger, or a ledger restored from a backup, comes again. Older apps leave it out.
+    Hello {
+        device: String,
+        name: String,
+        schema: i64,
+        #[serde(default)]
+        have: Option<i64>,
+    },
+    Welcome {
+        device: String,
+        name: String,
+        schema: i64,
+        #[serde(default)]
+        have: Option<i64>,
+    },
     /// Rows, how far they reach, whether more follow, and how far the sender applied the other's.
     Batch { changes: Vec<Change>, upto: i64, more: bool, ack: i64 },
     /// The caller is done; `ack` as in a batch.
@@ -230,6 +245,16 @@ pub fn forget_peer(conn: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// How far this side has applied `id`'s rows.
+fn received(conn: &Connection, id: &str) -> Result<i64> {
+    Ok(conn.query_row("SELECT received FROM sync_peers WHERE id = ?1", [id], |r| r.get(0)).optional().map_err(db_err)?.unwrap_or(0))
+}
+
+fn set_received(conn: &Connection, id: &str, upto: i64) -> Result<()> {
+    conn.execute("UPDATE sync_peers SET received = max(received, ?2) WHERE id = ?1", params![id, upto]).map_err(db_err)?;
+    Ok(())
+}
+
 fn set_sent(conn: &Connection, id: &str, sent: i64, now: i64) -> Result<()> {
     conn.execute("UPDATE sync_peers SET sent = max(sent, ?2), last_sync = ?3 WHERE id = ?1", params![id, sent, now]).map_err(db_err)?;
     Ok(())
@@ -297,6 +322,9 @@ pub trait Ledger: Send + Sync + 'static {
     fn changed(&self);
     /// A phone paired: tell the window showing the QR code.
     fn paired(&self, peer: &Peer);
+    /// A phone finished a sync (whether or not anything changed): tell the windows, so the
+    /// desktop's sync status shows when it last heard from the phone.
+    fn synced(&self, _peer: &str) {}
 }
 
 /// Listens for phones on `PORT` (TCP) and answers "where are you?" (UDP). Returns the port.
@@ -350,8 +378,12 @@ fn answer<L: Ledger>(ledger: &L, device: &str, mut stream: TcpStream) -> Result<
         return Err("A device that isn't paired tried to sync.".into());
     };
     let mut ch = Channel { stream, key, mine: b"answer", theirs: b"call" };
-    let Msg::Hello { name, schema: theirs, .. } = hello else { return Err("The phone didn't say hello.".into()) };
+    let Msg::Hello { name, schema: theirs, have, .. } = hello else { return Err("The phone didn't say hello.".into()) };
     let (ours, mut sent) = ledger.with(|c| Ok((schema(c)?, peer_secret(c, &peer)?.map_or(0, |p| p.1))))?;
+    // Send from where the phone really is.
+    if let Some(have) = have {
+        sent = sent.min(have);
+    }
     if theirs != ours {
         let reason = if theirs < ours { "Update Zazabor Wallet on the phone to sync with this computer." } else { "Update Zazabor on this computer to sync with the phone." };
         ch.send(device, &Msg::Refused { reason: reason.into() })?;
@@ -364,17 +396,21 @@ fn answer<L: Ledger>(ledger: &L, device: &str, mut stream: TcpStream) -> Result<
         cancel_invite();
         ledger.paired(&Peer { id: peer.clone(), name: name.clone(), kind: "phone".into(), address, last_sync: now });
     }
-    ch.send(device, &Msg::Welcome { device: device.into(), name: ledger.name(), schema: ours })?;
+    let have = ledger.with(|c| received(c, &peer))?;
+    ch.send(device, &Msg::Welcome { device: device.into(), name: ledger.name(), schema: ours, have: Some(have) })?;
     let mut got_any = false;
     loop {
         match ch.recv()? {
-            Msg::Batch { changes, ack, .. } => {
+            Msg::Batch { changes, ack, upto: their_upto, .. } => {
                 if ack > 0 {
                     ledger.with(|c| set_sent(c, &peer, ack, crate::notes::now()))?;
                     sent = sent.max(ack);
                 }
                 got_any |= !changes.is_empty();
-                ledger.with(|c| sync::apply(c, changes))?;
+                ledger.with(|c| {
+                    sync::apply(c, changes)?;
+                    set_received(c, &peer, their_upto)
+                })?;
                 let (changes, upto, more) = ledger.with(|c| page(c, sent, &peer))?;
                 ch.send(device, &Msg::Batch { changes, upto, more, ack: 0 })?;
                 // The next batch starts after this one, acknowledged or not.
@@ -391,6 +427,7 @@ fn answer<L: Ledger>(ledger: &L, device: &str, mut stream: TcpStream) -> Result<
     if got_any {
         ledger.changed();
     }
+    ledger.synced(&peer);
     Ok(())
 }
 
@@ -452,10 +489,12 @@ fn connect(addresses: &[String], port: u16, device: &str) -> Result<TcpStream> {
 pub fn call(with: &dyn Fn(&mut dyn FnMut(&mut Connection) -> Result<()>) -> Result<()>, peer_id: &str, invite: Option<&Invite>, my_name: &str) -> Result<Outcome> {
     let mut me = String::new();
     let mut ours = 0;
+    let mut have = 0;
     let mut saved: Option<(String, i64, String)> = None;
     with(&mut |c| {
         me = sync::device(c)?;
         ours = schema(c)?;
+        have = received(c, peer_id)?;
         saved = c
             .query_row("SELECT secret, sent, address FROM sync_peers WHERE id = ?1", [peer_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .optional()
@@ -475,7 +514,7 @@ pub fn call(with: &dyn Fn(&mut dyn FnMut(&mut Connection) -> Result<()>) -> Resu
     stream.set_write_timeout(Some(TIMEOUT)).map_err(net_err)?;
     let address = stream.peer_addr().map(|a| a.to_string()).unwrap_or_default();
     let mut ch = Channel { stream, key: seal_key(&secret)?, mine: b"call", theirs: b"answer" };
-    ch.send(&me, &Msg::Hello { device: me.clone(), name: my_name.into(), schema: ours })?;
+    ch.send(&me, &Msg::Hello { device: me.clone(), name: my_name.into(), schema: ours, have: Some(have) })?;
     let welcome = ch.recv().map_err(|e| {
         if invite.is_some() && e.contains("hung up") {
             "The computer didn't take this code. Codes work once, for five minutes: show a new one and scan again.".to_string()
@@ -486,7 +525,13 @@ pub fn call(with: &dyn Fn(&mut dyn FnMut(&mut Connection) -> Result<()>) -> Resu
         }
     })?;
     let (their_name, theirs) = match welcome {
-        Msg::Welcome { name, schema, .. } => (name, schema),
+        Msg::Welcome { name, schema, have, .. } => {
+            // Send from where the computer really is.
+            if let Some(have) = have {
+                sent = sent.min(have);
+            }
+            (name, schema)
+        }
         Msg::Refused { reason } => return Err(reason),
         other => return Err(format!("Unexpected {other:?}")),
     };
@@ -513,6 +558,7 @@ pub fn call(with: &dyn Fn(&mut dyn FnMut(&mut Connection) -> Result<()>) -> Resu
         out.received += theirs.len();
         with(&mut |c| {
             sync::apply(c, theirs.clone())?;
+            set_received(c, peer_id, their_upto)?;
             set_sent(c, peer_id, upto, crate::notes::now())
         })?;
         sent = upto;
@@ -598,6 +644,50 @@ mod tests {
         server.join().unwrap();
         // A stranger with a made-up secret gets nowhere.
         assert!(open_sealed(&seal_key(&new_secret()).unwrap(), b"call", vec![0; 40]).is_err());
+    }
+
+    /// Answers one phone's call on a port of its own; returns the port.
+    fn answer_once(ledger: &Arc<Mutex<Connection>>) -> (u16, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let desk = Desk(ledger.clone());
+        let device = sync::device(&ledger.lock().unwrap()).unwrap();
+        (port, std::thread::spawn(move || answer(&desk, &device, listener.accept().unwrap().0).unwrap()))
+    }
+
+    /// What happened on a real phone: a copy of the computer's ledger (same id, same pairing)
+    /// answered for a while and took the phone's changes. The computer still gets them: it says
+    /// how far it really has the phone's rows, and the phone sends from there.
+    #[test]
+    fn rows_a_copy_took_still_reach_the_computer() {
+        let desk = ledger();
+        let phone = ledger();
+        let desk_id = sync::device(&desk.lock().unwrap()).unwrap();
+        let with = |f: &mut dyn FnMut(&mut Connection) -> Result<()>| f(&mut phone.lock().unwrap());
+        let (port, server) = answer_once(&desk);
+        let mut inv = invite(desk_id.clone(), "Desk".into(), port);
+        inv.addresses = vec!["127.0.0.1".into()];
+        call(&with, &desk_id, Some(&inv), "Phone").unwrap();
+        server.join().unwrap();
+        // The copy.
+        let path = std::env::temp_dir().join(format!("zw-copy-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        desk.lock().unwrap().execute("VACUUM INTO ?1", [path.to_string_lossy()]).unwrap();
+        let copy = Arc::new(Mutex::new(Connection::open(&path).unwrap()));
+        let point = |port: u16| phone.lock().unwrap().execute("UPDATE sync_peers SET address = ?1", [format!("127.0.0.1:{port}")]).unwrap();
+        phone.lock().unwrap().execute("INSERT INTO accounts (id, name, kind, currency, created, updated) VALUES ('x', 'NRBC', 'bank', 'BDT', 2, 2)", []).unwrap();
+        let (port, server) = answer_once(&copy);
+        point(port);
+        assert_eq!(call(&with, &desk_id, None, "Phone").unwrap().sent, 1);
+        server.join().unwrap();
+        assert_eq!(count(&copy, "SELECT count(*) FROM accounts WHERE id = 'x'"), 1);
+        // The real computer.
+        let (port, server) = answer_once(&desk);
+        point(port);
+        call(&with, &desk_id, None, "Phone").unwrap();
+        server.join().unwrap();
+        assert_eq!(count(&desk, "SELECT count(*) FROM accounts WHERE id = 'x'"), 1);
+        let _ = std::fs::remove_file(&path);
     }
 
     /// Not a test: a desktop's sync server on a scratch ledger, for pairing a phone or the

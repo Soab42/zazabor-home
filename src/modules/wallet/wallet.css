@@ -664,3 +664,14 @@ body.drop-claimed.dropping::after { display: none; }
 .wl-pair-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: wl-pulse 1.2s ease-in-out infinite; }
 @keyframes wl-pulse { 50% { opacity: 0.3; } }
 .wl-pair-code { width: 100%; font: var(--text-xs) / 1.4 ui-monospace, monospace; color: var(--muted); background: transparent; border: none; text-overflow: ellipsis; }
+
+/* The desktop's Sync button (devices.ts): dimmed until a phone is paired. */
+.wl-sync.unpaired { opacity: 0.55; }
+
+/* Rate changes under a loan's, DPS's or FDR's table (views/rates.ts). */
+.wl-rate-changes { margin: 12px 0; padding: 10px 12px; border-radius: var(--radius-md); background: var(--hover); }
+.wl-rate-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.wl-rate-head .btn { flex: none; }
+.wl-rate-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; }
+.wl-rate-change { display: flex; align-items: center; gap: 10px; padding: 6px 4px; border-top: 1px solid var(--line); }
+.wl-rate-from { font-weight: 600; min-width: 9ch; }

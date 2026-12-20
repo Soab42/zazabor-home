@@ -617,6 +617,8 @@ pub fn run() {
             wallet::wallet_fdr_receive,
             wallet::wallet_fdr_delete,
             wallet::wallet_plan_payment_delete,
+            wallet::wallet_rate_change_save,
+            wallet::wallet_rate_change_delete,
             wallet::wallet_receipts,
             wallet::wallet_receipt_attach,
             wallet::wallet_receipt_remove,

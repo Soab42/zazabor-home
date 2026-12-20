@@ -1,6 +1,6 @@
 [package]
 name = "zazabor-wallet"
-version = "0.2.1"
+version = "0.3.0"
 description = "Zazabor Wallet for Android"
 edition = "2021"
 

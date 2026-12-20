@@ -23,7 +23,7 @@ use crate::notes::new_id;
 /// The ledger's tables, parents before children (upserts run in this order, deletes in reverse).
 pub const TABLES: &[&str] = &[
     "accounts", "categories", "rates", "project_rates", "import_profiles", "import_batches", "rules", "recurring", "plans", "fdrs",
-    "plan_payments", "transactions", "budgets", "receipts",
+    "plan_payments", "rate_changes", "transactions", "budgets", "receipts",
 ];
 
 /// Joins the parts of a composite primary key (budgets: month and category).
@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS sync_pending (
 CREATE TABLE IF NOT EXISTS sync_peers (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, secret TEXT NOT NULL,
   address TEXT NOT NULL DEFAULT '', sent INTEGER NOT NULL DEFAULT 0, last_sync INTEGER NOT NULL DEFAULT 0,
-  created INTEGER NOT NULL);
+  created INTEGER NOT NULL, received INTEGER NOT NULL DEFAULT 0);
 ";
 
 /// One row as it is on the sending side, or `row: None` when it was deleted there.
@@ -94,6 +94,11 @@ fn stamp_sql(table: &str, key: &str) -> String {
 /// rows that were there before sync was. Run after every migration.
 pub fn install(conn: &Connection) -> Result<()> {
     conn.execute_batch(SCHEMA).map_err(db_err)?;
+    // How far each peer's rows were applied here (added after the first release).
+    let has_received: bool = conn.query_row("SELECT count(*) FROM pragma_table_info('sync_peers') WHERE name = 'received'", [], |r| r.get(0)).map_err(db_err)?;
+    if !has_received {
+        conn.execute_batch("ALTER TABLE sync_peers ADD COLUMN received INTEGER NOT NULL DEFAULT 0;").map_err(db_err)?;
+    }
     conn.execute("INSERT OR IGNORE INTO sync_meta (key, value) VALUES ('device', ?1)", [new_id()]).map_err(db_err)?;
     let quiet = "WHEN NOT EXISTS (SELECT 1 FROM sync_meta WHERE key = 'applying')";
     for table in TABLES {

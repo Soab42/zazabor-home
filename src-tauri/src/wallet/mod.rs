@@ -9,6 +9,7 @@ mod bills;
 mod cards;
 pub(crate) mod dates;
 mod db;
+mod door;
 mod earnings;
 mod export;
 mod fdr;
@@ -16,6 +17,7 @@ pub(crate) mod import;
 pub(crate) mod money;
 mod plans;
 mod quick;
+mod rates;
 mod receipts;
 pub(crate) mod sync;
 pub(crate) mod sync_net;
@@ -87,6 +89,7 @@ fn post_due_bills() -> Result<usize> {
 
 /// Opens the ledger and starts the daily backup. `dir` is the app's data folder.
 pub fn init(app: tauri::AppHandle, dir: PathBuf) {
+    let data = dir.clone();
     let dir = dir.join("wallet");
     let (conn, error) = match open(&dir) {
         Ok(conn) => (Some(conn), None),
@@ -98,6 +101,9 @@ pub fn init(app: tauri::AppHandle, dir: PathBuf) {
     let _ = STORE.set(Mutex::new(Store { dir, conn, error }));
     let _ = APP.set(app);
     listen_if_paired();
+    if !cfg!(target_os = "android") {
+        door::start(&data);
+    }
     // Each hour (and at start): the day's backup, then the bills that came due, catching up on
     // the days Zazabor wasn't running. Neither runs while Zazabor is locked.
     let _ = std::thread::Builder::new().name("wallet-backup".into()).spawn(|| loop {
@@ -491,6 +497,30 @@ pub fn wallet_fdr_delete(id: String) -> Result<()> {
     change(|conn| fdr::delete(conn, &id))
 }
 
+/// Adds or changes a rate change (a new rate and/or installment from a day on) on a loan, a DPS
+/// or an FDR.
+#[tauri::command]
+pub fn wallet_rate_change_save(change: rates::RateChangeInput, today: String) -> Result<()> {
+    self::change(|conn| {
+        if change.fdr_id.is_some() {
+            fdr::save_change(conn, &change, &today).map(drop)
+        } else {
+            plans::save_change(conn, &change, &today, now()).map(drop)
+        }
+    })
+}
+
+#[tauri::command]
+pub fn wallet_rate_change_delete(id: String, today: String) -> Result<()> {
+    change(|conn| {
+        if rates::owner(conn, &id)?.1.is_some() {
+            fdr::delete_change(conn, &id, &today).map(drop)
+        } else {
+            plans::delete_change(conn, &id, &today, now()).map(drop)
+        }
+    })
+}
+
 #[tauri::command]
 pub fn wallet_plan_delete(id: String) -> Result<()> {
     change(|conn| plans::delete(conn, &id))
@@ -803,6 +833,11 @@ impl sync_net::Ledger for StoreLedger {
     fn paired(&self, peer: &sync_net::Peer) {
         if let Some(app) = APP.get() {
             let _ = app.emit("wallet-sync-paired", peer.clone());
+        }
+    }
+    fn synced(&self, peer: &str) {
+        if let Some(app) = APP.get() {
+            let _ = app.emit("wallet-synced", peer.to_string());
         }
     }
 }

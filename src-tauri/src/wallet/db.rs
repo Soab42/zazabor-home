@@ -134,6 +134,13 @@ CREATE TABLE fdrs (
   payout TEXT NOT NULL DEFAULT 'maturity', tax_bp INTEGER NOT NULL DEFAULT 0, interest_to TEXT,
   funded_from TEXT, funded_transfer TEXT, auto_post INTEGER NOT NULL DEFAULT 1, next_no INTEGER NOT NULL DEFAULT 1,
   created INTEGER NOT NULL, updated INTEGER NOT NULL);
+"#, r#"
+CREATE TABLE rate_changes (
+  id TEXT PRIMARY KEY, plan_id TEXT REFERENCES plans(id) ON DELETE CASCADE, fdr_id TEXT REFERENCES fdrs(id) ON DELETE CASCADE,
+  from_date TEXT NOT NULL, rate_bp INTEGER, payment_minor INTEGER, note TEXT NOT NULL DEFAULT '',
+  created INTEGER NOT NULL, updated INTEGER NOT NULL);
+CREATE INDEX rate_change_plan ON rate_changes(plan_id, from_date);
+CREATE INDEX rate_change_fdr ON rate_changes(fdr_id, from_date);
 "#];
 
 /// The categories a new wallet starts with: (name, icon, colour, children).
