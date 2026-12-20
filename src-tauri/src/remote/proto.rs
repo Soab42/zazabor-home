@@ -25,6 +25,10 @@ pub const K_JSON: u8 = 1;
 pub const K_VIDEO: u8 = 0x10;
 /// The PC's sound: `11 ‖ flags (0) ‖ pts µs (8, BE) ‖ one Opus packet`.
 pub const K_AUDIO: u8 = 0x11;
+/// Phone → PC, push to talk: `12 ‖ flags(0) ‖ pts µs (8) ‖ one Opus packet` (48 kHz mono).
+pub const K_VOICE: u8 = 0x12;
+/// Where a voice frame's Opus packet starts in its body (after the kind byte).
+pub const VOICE_OFFSET: usize = 9;
 pub const K_INPUT: u8 = 0x20;
 
 /// Video frame flags.

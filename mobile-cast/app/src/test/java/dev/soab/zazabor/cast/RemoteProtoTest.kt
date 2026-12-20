@@ -143,4 +143,10 @@ class RemoteProtoTest {
         assertEquals(Input.Button(1, true).encode().toList(), seen[1])
         assertEquals(1280, info?.optInt("w"))
     }
+
+    @Test
+    fun aVoiceFrameCarriesOneOpusPacket() {
+        val f = RemoteProto.voiceFrame(0x0102030405060708, byteArrayOf(0xaa.toByte(), 0xbb.toByte()))
+        assertArrayEquals(bytes(0x12, 0, 1, 2, 3, 4, 5, 6, 7, 8, 0xaa, 0xbb), f)
+    }
 }

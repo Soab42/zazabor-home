@@ -331,3 +331,91 @@ preferences. Android turns an accessibility service off when its app is force-st
 so it has to be switched on again after each `adb install`.
 
 **Not spiked:** ZLNK over a WebSocket through a quick tunnel (the any-network phase).
+
+## Trackpad upgrade and push to talk (built 2026-12-19, Zazabor Link 0.7.0)
+
+The user asked for the trackpad that Mofiz has (scroll wheel, a trackpad under the live picture,
+tap-then-slide dragging, a zoomed picture that follows the pointer), then: "push to talk through
+mobile… talk in mobile sound will on pc speaker, same talk in pc mic listen on phone".
+
+**Trackpad (phone):**
+
+- A **scroll wheel** between Left and Right, in place of Middle (`WheelView`, `WheelRoll`): a 64 dp
+  ridged strip. Dragged down it scrolls down (a mouse wheel rolled towards you), sideways it scrolls
+  left/right; one notch per 22 dp, sent whole so each haptic tick is one click on the PC. A drag keeps
+  to the axis it starts along. A tap is a middle click.
+- **Screen tab, Trackpad:** the picture stays on top, a trackpad (25 % of the screen's height) and
+  Left / wheel / Right sit below it. The picture keeps pinch-zoom and its own trackpad behaviour. The
+  choice is remembered (pref `remote/trackpad`); the pad hides while the Screen tab's keyboard is open.
+  It moves at the Touchpad tab's speed.
+- **Tap, then slide, to drag** (trackpad mode): a finger down within 280 ms of a one-finger tap that
+  then moves presses the left button, moves, and releases on lift. Hold-then-drag still works. The
+  first tap is a whole click, so the PC sees a double press: dragging a file this way may open it in a
+  file manager that opens on double press (try it).
+- **The zoomed picture follows the pointer:** the PC sends `pointer {x,y}` (phone-link.md §1b) from a
+  thread of its own (`XQueryPointer` on a second display connection, ~30 Hz, only on change). Within
+  50 dp of an edge of the view, the picture re-centres on the pointer, on that axis only, unless the
+  fingers on the picture are pinching or panning (`GestureEngine.busy`; in Direct mode any finger).
+- The hint on the trackpad: "Slide to move · tap to click · two fingers scroll · tap, then slide to drag".
+- Horizontal wheel events already reached the PC (`04 dx`, X buttons 6/7) since phase 1.
+
+**Push to talk:** a **🎙 Talk** button in the top bar (and beside ⋯ while the bars are hidden), shown
+when the PC's `info` says `talk`. Held: `RemoteTalk` records the voice source (Android's echo
+cancelling) and MediaCodec encodes Opus, 48 kHz mono, 32 kbps; each packet goes as kind `12`. The PC
+(`audio::Voice`) plays them through `appsrc ! opusdec ! autoaudiosink`, dropping anything over 200 ms
+behind. While Talk is held the phone mutes the PC's sound (walkie-talkie, no echo). The first press
+also turns on "PC mic" when the sound is off and the PC shares its microphone, so the reply is heard
+between turns. View-only sessions don't take a voice.
+
+**Typing follow-ups (same day):**
+
+- **The keyboard follows text fields:** the PC watches AT-SPI focus events (`textfocus.rs`: registers
+  `object:state-changed:focused`, asks the focused object for its state and role; editable or a
+  terminal counts) and sends `textfocus {on}`. On the Screen or Touchpad tab the phone's keyboard comes
+  up, and goes again on a non-text focus if it came up by itself. GTK/GNOME apps and terminals report
+  focus as they are. Chrome, VS Code (Electron) and Firefox only report it while the desktop's
+  accessibility is on (`gsettings set org.gnome.desktop.interface toolkit-accessibility true`, then
+  restart them); tested on a nested display with Chrome's `--force-renderer-accessibility`: inputs,
+  text areas and contenteditable count, buttons don't.
+- **Keys above the trackpad** on both trackpads: ⌨ Keyboard, PgUp, PgDn, Home, End. On the Touchpad
+  tab the keyboard's strip and box open above the trackpad.
+- **Side scroller:** a slim ridged strip down the trackpad's right edge, up and down only, one notch
+  per 22 dp; a tap on it does nothing.
+- **Enter empties the typing box** (it sent the line; a chat app clears its own field), and emptying
+  it no longer sends a backspace per character to the PC (it used to, when the box passed 200
+  characters).
+
+### Scrolling and staying connected (same day, still Zazabor Link 0.7.0)
+
+- **Quicker slides scroll further** on the side scroller, the wheel and two fingers: one notch per
+  step at a slow slide, up to four as the finger speeds up (`scrollGain`, from the finger's speed in
+  dp/ms). Two-finger scrolling is one notch per 30 dp (was 36).
+- **A flick on the side scroller keeps scrolling** and slows down (about 0.8 s); a touch stops it,
+  and a slide held still before lifting doesn't fling.
+- **Two fingers decide once** whether they scroll or zoom, from where they came down: zooming needs
+  a spread of 24 dp that's more than they moved. Before, one touch event where the gap between
+  the fingers wobbled more than they moved counted as a pinch, and the rest of the gesture stopped
+  scrolling. The trackpads (Touchpad tab, the Screen tab's trackpad) never zoom.
+- **The session stays behind other apps.** It used to end whenever the screen left (`onStop`
+  finished it). Now the connection, the PC's sound and the watchdog go on; the PC stops sending the
+  picture and the mic stops until the screen is back, and a session left in the background ends
+  after 30 minutes. "Control the PC" brings a running session back instead of starting a second.
+- Checked on the phone with `xinput test-xi2` on the XTEST device: a slow 164 dp slide on the side
+  scroller sends 7 notches, a quick one 29 with the fling. Don't test the wheel's tap on the real
+  desktop: a middle click pastes the selection into whatever window is under the pointer.
+
+### Screen switching and the tools (same day, from Mofiz's screen view)
+
+Mofiz keeps its controls in a bar under the picture that never hides, shows one numbered button per
+monitor with the one on show lit, and a two-way Touch | Trackpad switch. Taken over, in Kotlin:
+
+- **Monitor map** (`RemoteMonitors.kt`) instead of the "Monitor N" pill that cycled: the PC's
+  monitors drawn small where they sit on the desk (the `monitors` list already carries name, x, y,
+  w, h, primary), numbered, the main one dotted, the one on show lit; a tap on one shows it.
+  TalkBack's double tap goes to the next. A monitor change resets the zoom.
+- **Direct | Trackpad** as two choices with the one in use lit (the pill showed a word that could be
+  the state or the action). "Reset zoom" is "Fit".
+- **In the Trackpad layout the tools sit between the picture and the trackpad** and stay when the
+  bar hides, so they never cover the PC's screen; in Direct they float over the picture as before.
+- **The trackpad's keys fit the width** (End used to be scrolled off): ⌨, Esc, PgUp, PgDn, Home,
+  End, ⏎.

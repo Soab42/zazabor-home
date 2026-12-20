@@ -22,6 +22,7 @@ mod killswitch;
 mod media;
 pub mod proto;
 pub mod store;
+mod textfocus;
 pub mod ui;
 #[cfg(test)]
 mod tests;
@@ -47,6 +48,8 @@ const DIAL_WAIT: Duration = Duration::from_secs(30);
 const DEAD_AFTER: Duration = Duration::from_secs(20);
 /// A frame that takes this long to send means the phone isn't keeping up.
 const SLOW_SEND: Duration = Duration::from_millis(120);
+/// How often the pointer's position is read for the phone (it's sent only when it moved).
+const POINTER_EVERY: Duration = Duration::from_millis(33);
 
 static APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
 static ACTIVE: Mutex<Option<Arc<Session>>> = Mutex::new(None);
@@ -374,7 +377,9 @@ fn info(target: &Target, params: &Params, view_only: bool) -> Value {
     let (w, h) = target.size();
     let cameras: Vec<Value> = target.cameras.iter().map(|c| json!({"name": c.name})).collect();
     json!({"t": "info", "w": w, "h": h, "monitor": target.index, "monitors": target.monitors, "fps": params.fps, "viewOnly": view_only, "video": params.video, "encoder": params.encoder.name(),
-        "source": target.source_name(), "camera": target.camera, "cameras": cameras, "media": params.media})
+        "source": target.source_name(), "camera": target.camera, "cameras": cameras, "media": params.media,
+        // This PC plays the phone's voice (push to talk); older PCs don't say so, and the phone hides Talk.
+        "talk": !view_only})
 }
 
 fn notice(out: &Mutex<Out>, text: &str) {
@@ -443,6 +448,28 @@ fn serve(session: &Arc<Session>, d: Dialed, target: Target, params: &Params, vie
         }))
     };
 
+    // Where the pointer is, while the picture shows the screen: a zoomed-in phone follows it.
+    let pointer = {
+        let (session, out, target, on, display) = (session.clone(), out.clone(), target.clone(), video_on.clone(), params.display.clone());
+        std::thread::Builder::new().name("remote-pointer".into()).spawn(move || pointer_loop(&session, &out, &target, &on, &display)).ok()
+    };
+
+    // A text field clicked on this PC brings up the phone's keyboard: `{"t":"textfocus","on"}`.
+    let _text_focus = if view_only {
+        None
+    } else {
+        let out = out.clone();
+        match textfocus::watch(move |on| {
+            let _ = send(&out, &proto::json_frame(&json!({"t": "textfocus", "on": on})));
+        }) {
+            Ok(w) => Some(w),
+            Err(e) => {
+                eprintln!("Remote: the phone's keyboard won't follow text fields: {e}");
+                None
+            }
+        }
+    };
+
     // The phone's sound: off until it asks.
     let audio_want = Arc::new(Mutex::new(audio::Audio::Off));
     let sound = {
@@ -461,6 +488,8 @@ fn serve(session: &Arc<Session>, d: Dialed, target: Target, params: &Params, vie
             }
         }
     };
+    // Push to talk: the phone's voice on the speakers while its Talk button is held.
+    let mut voice: Option<audio::Voice> = None;
     let mut seen_version = u64::MAX;
     let mut locked = (Instant::now(), false);
     let result = loop {
@@ -547,8 +576,31 @@ fn serve(session: &Arc<Session>, d: Dialed, target: Target, params: &Params, vie
                             let _ = send(&out, &proto::json_frame(&msg));
                         }
                     }
+                    "talk" => {
+                        let on = v.get("on").and_then(Value::as_bool).unwrap_or(false) && !view_only;
+                        if on && voice.is_none() {
+                            match audio::Voice::start() {
+                                Ok(p) => {
+                                    eprintln!("Remote: {} talks", session.phone_name);
+                                    voice = Some(p);
+                                }
+                                Err(e) => notice(&out, &e),
+                            }
+                        } else if !on {
+                            voice = None;
+                        }
+                    }
                     "stop" => break Ok(()),
                     _ => {}
+                }
+            }
+            proto::K_VOICE => {
+                if let Some(p) = voice.as_ref() {
+                    p.play(body.get(proto::VOICE_OFFSET..).unwrap_or_default());
+                    if let Some(e) = p.error() {
+                        notice(&out, &e);
+                        voice = None;
+                    }
                 }
             }
             proto::K_INPUT => {
@@ -598,7 +650,11 @@ fn serve(session: &Arc<Session>, d: Dialed, target: Target, params: &Params, vie
     if let Some(handle) = sound {
         join_for(handle, "sound", Duration::from_secs(3));
     }
+    if let Some(handle) = pointer {
+        join_for(handle, "pointer", Duration::from_secs(1));
+    }
     drop(injector);
+    drop(voice);
     let _ = send(&out, &proto::json_frame(&json!({"t": "end"})));
     result
 }
@@ -711,6 +767,45 @@ fn video_loop(
         c.stop();
     }
     Ok(())
+}
+
+/// Tells the phone where the pointer is on the captured monitor (`{"t":"pointer","x","y"}`, 0..65535
+/// like the phone's own positions) each time it moves there, while the picture shows the screen.
+/// Phones that don't know the message ignore it.
+fn pointer_loop(session: &Session, out: &Mutex<Out>, target: &Mutex<Target>, on: &AtomicBool, display: &str) {
+    let watch = match inject::PointerWatch::open(display) {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("Remote: no pointer position for the phone: {e}");
+            return;
+        }
+    };
+    let mut last = None;
+    while !session.stopped() {
+        std::thread::sleep(POINTER_EVERY);
+        let rect = {
+            let t = lock(target);
+            (t.camera.is_none() && on.load(Ordering::SeqCst)).then(|| {
+                let m = t.monitor();
+                (m.x, m.y, m.w, m.h)
+            })
+        };
+        let Some((mx, my, mw, mh)) = rect else {
+            // Said again when the picture comes back.
+            last = None;
+            continue;
+        };
+        let Some((px, py)) = watch.position() else { continue };
+        let at = inject::from_pixel(px, mx, mw).zip(inject::from_pixel(py, my, mh));
+        if at.is_none() || at == last {
+            continue;
+        }
+        last = at;
+        let Some((x, y)) = at else { continue };
+        if send(out, &proto::json_frame(&json!({"t": "pointer", "x": x, "y": y}))).is_err() {
+            break;
+        }
+    }
 }
 
 /// Sends the sound the phone asked for, switching sources as it asks, until the session ends.

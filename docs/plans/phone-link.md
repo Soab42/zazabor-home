@@ -201,6 +201,19 @@ body)` with a counter nonce per direction starting at 0, at most 4 MiB. The phon
 | `01` | both | JSON (`t`): PC → phone `info {w,h,monitor,monitors,fps,viewOnly,video,encoder}` (again after a monitor change), `pong {ts}`, `error {error}`, `end`; phone → PC `ping {ts}` (every 4 s, the PC hangs up after 20 s of silence), `keyframe`, `video {on}`, `monitor {i}`, `bitrate {kbps}`, `stop` |
 | `10` | PC → phone | video: `flags (1: keyframe) ‖ pts µs since the epoch (u64 BE) ‖ H.264 Annex-B access unit` (SPS/PPS before every keyframe; no B-frames) |
 | `20` | phone → PC | one input event: `event ‖ fields`, big-endian |
+| `12` | phone → PC | push to talk: `flags (0) ‖ pts µs (u64 BE) ‖ one Opus packet` (48 kHz mono, bare packets with no OpusHead), sent only between `talk {on:true}` and `talk {on:false}` |
+
+Added with Zazabor Link 0.7.0 and the Zazabor Home release after 0.3.8; older versions ignore them:
+
+- PC → phone `pointer {x, y}`: where the PC's pointer is on the captured monitor (0..65535, like the
+  input events), sent when it moves there (read about 30 times a second) while the picture shows the
+  screen. A zoomed-in phone keeps it in sight.
+- PC → phone `textfocus {on}`: a text field (or terminal) got the keyboard focus on the PC, or
+  something else did. From AT-SPI focus events (`remote/textfocus.rs`); the phone brings up its
+  keyboard on the Screen and Touchpad tabs, and puts it away again if it came up that way.
+- `info` gains `talk` (bool): the PC plays the phone's voice. A phone hides Talk when it's absent.
+- Phone → PC `talk {on, codec:"opus", rate, channels}` while Talk is held, then `talk {on:false}`.
+  The PC plays kind `12` frames on its default speakers in between, unless the session is view only.
 
 Input events: `01 x u16, y u16` pointer to a position (0..65535 across the captured monitor), `02 dx i16,
 dy i16` pointer by a distance, `03 button u8 (1 left, 2 middle, 3 right), down u8`, `04 dx i16, dy i16`

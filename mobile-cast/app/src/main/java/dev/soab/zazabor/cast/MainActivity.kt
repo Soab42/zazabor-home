@@ -593,7 +593,10 @@ class MainActivity : Activity() {
                 linkButtons.addView(pill("Forget", false) { confirmForget() })
             }
             is LinkStatus.Linked -> {
-                linkButtons.addView(pill("Control the PC", true) { startActivity(Intent(this, RemoteActivity::class.java)) })
+                linkButtons.addView(pill("Control the PC", true) {
+                    // A session left running behind another app comes back, rather than a second one.
+                    startActivity(Intent(this, RemoteActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+                })
                 linkButtons.addView(pill("Forget", false) { confirmForget() })
             }
             else -> linkButtons.addView(pill("Forget", false) { confirmForget() })

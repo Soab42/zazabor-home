@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde_json::json;
 
 use super::capture::{description, Encoder, Params, Source};
-use super::inject::{char_keysym, free_keycodes, locate, to_pixel, wheel_button, wheel_clicks, Place};
+use super::inject::{char_keysym, free_keycodes, from_pixel, locate, to_pixel, wheel_button, wheel_clicks, Place};
 use super::proto::*;
 use super::{pick_monitor, MonitorInfo};
 use crate::phonelink::link::{base64, read_line, unbase64, Cipher};
@@ -218,6 +218,48 @@ fn positions_map_onto_the_monitors_rectangle() {
     assert_eq!(to_pixel(65535, 1920, 1920), 1920 + 1919);
     assert_eq!(to_pixel(32768, 0, 1001), 500);
     assert_eq!(to_pixel(65535, -100, 1), -100);
+}
+
+#[test]
+fn text_fields_and_terminals_take_typing() {
+    use super::textfocus::takes_text;
+    // AT-SPI states are a bit set in two words; editable is bit 7.
+    assert!(takes_text(&[1 << 7 | 1 << 12, 0], 79)); // an entry, focused and editable
+    assert!(!takes_text(&[1 << 12, 0], 62)); // a toggle button
+    assert!(takes_text(&[1 << 12, 0], 60)); // a terminal
+    assert!(!takes_text(&[], 0));
+}
+
+/// Prints what the text-focus watch reports for a few seconds while something moves the focus
+/// (a nested display with its own accessibility bus: AT_SPI_BUS_ADDRESS and DISPLAY set).
+#[test]
+#[ignore = "needs an accessibility bus: ZREM_TEST_A11Y_SECS=10 cargo test … text_focus_follows_the_focus -- --ignored"]
+fn text_focus_follows_the_focus() {
+    let secs: u64 = std::env::var("ZREM_TEST_A11Y_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(10);
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let watch = super::textfocus::watch(move |on| {
+        eprintln!("textfocus {on}");
+        log.lock().unwrap().push(on);
+    })
+    .unwrap();
+    std::thread::sleep(Duration::from_secs(secs));
+    drop(watch);
+    eprintln!("seen {:?}", seen.lock().unwrap());
+}
+
+#[test]
+fn the_pointer_goes_to_the_phone_in_its_own_units() {
+    // The second of two 1920-wide monitors: its edges are 0 and 65535, off it is nothing.
+    assert_eq!(from_pixel(1920, 1920, 1920), Some(0));
+    assert_eq!(from_pixel(1920 + 1919, 1920, 1920), Some(65535));
+    assert_eq!(from_pixel(1919, 1920, 1920), None);
+    assert_eq!(from_pixel(3840, 1920, 1920), None);
+    // The phone's position comes back as the same pixel.
+    for p in [0, 1, 500, 959, 1918, 1919] {
+        assert_eq!(to_pixel(from_pixel(p, 0, 1920).unwrap(), 0, 1920), p);
+    }
+    assert_eq!(from_pixel(-100, -100, 1), Some(0));
 }
 
 #[test]
@@ -501,6 +543,45 @@ fn audio_pipelines_and_frames() {
     assert_eq!(Audio::parse("speakers"), Audio::Off);
     let f = audio_frame(0x0102030405060708, &[0xaa, 0xbb]);
     assert_eq!(f, vec![0x11, 0, 1, 2, 3, 4, 5, 6, 7, 8, 0xaa, 0xbb]);
+}
+
+#[test]
+fn the_phones_voice_plays_from_bare_opus_packets() {
+    use gstreamer as gst;
+    use gstreamer::prelude::*;
+    let d = super::audio::voice_description("autoaudiosink");
+    assert!(d.contains("audio/x-opus,rate=48000,channels=1,channel-mapping-family=0") && d.contains("opusdec"), "{d}");
+    // What the phone's encoder sends: bare 20 ms packets, no Ogg and no OpusHead.
+    gst::init().unwrap();
+    let enc = gst::parse_launch("audiotestsrc num-buffers=25 samplesperbuffer=960 ! audio/x-raw,rate=48000,channels=1 ! opusenc frame-size=20 ! appsink name=a sync=false")
+        .unwrap()
+        .downcast::<gst::Pipeline>()
+        .unwrap();
+    let a = enc.by_name("a").unwrap();
+    enc.set_state(gst::State::Playing).unwrap();
+    let mut packets = Vec::new();
+    while let Some(sample) = a.emit_by_name::<Option<gst::Sample>>("try-pull-sample", &[&(2 * gst::ClockTime::SECOND.nseconds())]) {
+        packets.push(sample.buffer().unwrap().map_readable().unwrap().as_slice().to_vec());
+    }
+    let _ = enc.set_state(gst::State::Null);
+    assert!(packets.len() >= 20, "{} packets", packets.len());
+    let voice = super::audio::Voice::start_into("audio/x-raw,format=S16LE,rate=48000,channels=1 ! appsink name=out sync=false").unwrap();
+    let out = voice.element("out").unwrap();
+    for p in &packets {
+        voice.play(p);
+    }
+    let mut samples = 0usize;
+    while let Some(sample) = out.emit_by_name::<Option<gst::Sample>>("try-pull-sample", &[&(gst::ClockTime::SECOND.nseconds())]) {
+        samples += sample.buffer().unwrap().size() / 2;
+        if samples >= 48_000 * 4 / 10 {
+            break;
+        }
+    }
+    assert!(voice.error().is_none());
+    // At least 400 ms of the half second sent came out as sound.
+    assert!(samples >= 48_000 * 4 / 10, "{samples} samples");
+    let frame = [&[K_VOICE, 0][..], &[0u8; 8], &[0xaa, 0xbb]].concat();
+    assert_eq!(&frame[1 + VOICE_OFFSET..], &[0xaa, 0xbb]);
 }
 
 #[test]

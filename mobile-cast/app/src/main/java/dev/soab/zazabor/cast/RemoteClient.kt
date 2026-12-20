@@ -107,6 +107,9 @@ class RemoteClient(
 
     fun send(msg: JSONObject) = queue(jsonPlain(msg))
 
+    /** A frame already in its plaintext form (the push-to-talk voice). */
+    fun sendFrame(plain: ByteArray) = queue(plain)
+
     /** Reads frames until the channel ends. */
     fun start(listener: Listener) {
         thread(name = "zrem-read", isDaemon = true) {

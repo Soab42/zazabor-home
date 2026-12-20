@@ -1,7 +1,9 @@
 package dev.soab.zazabor.cast
 
+import android.Manifest
 import android.app.Activity
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -59,6 +61,8 @@ class RemoteActivity : Activity(), RemoteClient.Listener {
         private const val CHROME_MS = 3000L
         /** Nothing from the PC for this long (it pings back every second): the connection is gone. */
         private const val LOST_AFTER_MS = 8000L
+        /** Left in the background this long, the session ends (the PC shows a red pill while it runs). */
+        private const val BACKGROUND_END_MS = 30 * 60_000L
         /** Seconds between reconnection tries, then the last one over and over (about 3 minutes in all). */
         private val RETRY_S = intArrayOf(1, 2, 3, 5, 5, 10, 10, 15)
         private const val RETRY_FOR_MS = 180_000L
@@ -88,6 +92,13 @@ class RemoteActivity : Activity(), RemoteClient.Listener {
     private var sound = "off"
     private lateinit var soundButton: TextView
 
+    /** Push to talk: the PC plays the phone's voice; Talk is held; the recorder while it is. */
+    private var talkAllowed = false
+    @Volatile private var talking = false
+    private var talk: RemoteTalk? = null
+    private var listenedForTalk = false
+    private val talkButtons = mutableListOf<TextView>()
+
     private val main = Handler(Looper.getMainLooper())
     private var client: RemoteClient? = null
     private var decoder: RemoteDecoder? = null
@@ -97,6 +108,8 @@ class RemoteActivity : Activity(), RemoteClient.Listener {
     private var picW = 0
     private var picH = 0
     private var monitors = 1
+    /** The PC's monitors as they sit, for the screen switcher. */
+    private lateinit var monitorMap: MonitorMap
     private var monitor = 0
     private var viewOnly = false
     private var videoOn = true
@@ -120,10 +133,16 @@ class RemoteActivity : Activity(), RemoteClient.Listener {
     private lateinit var tools: View
     private lateinit var reveal: View
     private var chromeShown = true
-    private val hideChrome = Runnable { if (showsPicture) setChrome(false) }
+    // Not while Talk is held: the button would vanish under the finger.
+    private val hideChrome = Runnable { if (showsPicture && !talking) setChrome(false) }
 
     /** Screen and Camera show the PC's picture full-screen. */
     private val showsPicture: Boolean get() = mode == SCREEN || mode == CAMERA
+    /** This screen is in front; behind another app the session goes on without the picture. */
+    private var onScreen = true
+    /** The screen's tools sit between the picture and its trackpad (rather than over the picture). */
+    private var toolsUnderPicture = false
+    private val endInBackground = Runnable { if (!onScreen) finish() }
     private lateinit var status: TextView
     /** The dark screen over everything while there's no picture (asking, lost, ended), with its buttons. */
     private lateinit var statusBox: LinearLayout
@@ -140,6 +159,11 @@ class RemoteActivity : Activity(), RemoteClient.Listener {
     private lateinit var viewport: Viewport
     private lateinit var screenGestures: GestureEngine
     private lateinit var padGestures: GestureEngine
+
+    /** The Screen tab's trackpad under the picture (when Trackpad is chosen there), and its engine. */
+    private lateinit var screenPad: LinearLayout
+    private lateinit var screenPadSurface: View
+    private lateinit var screenPadGestures: GestureEngine
     private val held = linkedSetOf<Int>()
     /** Each modifier's buttons (the Keyboard tab's and the Screen tab's key strip). */
     private val stickyButtons = mutableMapOf<Int, MutableList<Button>>()
@@ -149,6 +173,14 @@ class RemoteActivity : Activity(), RemoteClient.Listener {
     private lateinit var screenKeys: LinearLayout
     private lateinit var screenTyper: EditText
     private var screenKeysOpen = false
+
+    /** The Touchpad tab's keyboard (the same strip and box, above its trackpad). */
+    private lateinit var padKeys: LinearLayout
+    private lateinit var padTyper: EditText
+    private var padKeysOpen = false
+
+    /** The phone's keyboard came up because a text field on the PC got the focus. */
+    private var autoKeyboard = false
 
     /** The Screen and Camera tabs held upright (remembered), for typing. */
     private var portrait = false
@@ -219,6 +251,12 @@ class RemoteActivity : Activity(), RemoteClient.Listener {
             }
         }
         strip.addView(soundButton)
+        strip.addView(talkButton(TextView(this).apply {
+            text = "🎙 Talk"
+            setTextColor(getColor(R.color.muted))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }))
         statsLabel = TextView(this).apply {
             setTextColor(getColor(R.color.muted))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
@@ -336,10 +374,14 @@ class RemoteActivity : Activity(), RemoteClient.Listener {
             orientation = LinearLayout.HORIZONTAL
             setPadding(dp(8), dp(8), dp(8), dp(8))
         }
-        tools.addView(pill("Direct") { b ->
-            screenGestures.trackpad = !screenGestures.trackpad
-            b.text = if (screenGestures.trackpad) "Trackpad" else "Direct"
-        }.also { it.tag = "direct" })
+        // Trackpad also puts a trackpad under the picture; the choice is remembered.
+        screenGestures.trackpad = getSharedPreferences("remote", MODE_PRIVATE).getBoolean("trackpad", false)
+        // Both choices in sight, the one in use lit: no guessing what a tap will switch to.
+        tools.addView(segmented(listOf("Direct", "Trackpad"), if (screenGestures.trackpad) 1 else 0) { i ->
+            screenGestures.trackpad = i == 1
+            getSharedPreferences("remote", MODE_PRIVATE).edit().putBoolean("trackpad", screenGestures.trackpad).apply()
+            applyScreenPad()
+        }.also { it.tag = "direct" }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
         tools.addView(pill("Camera 1") { b ->
             if (cameraCount > 1) {
                 camera = (camera + 1) % cameraCount
@@ -347,13 +389,16 @@ class RemoteActivity : Activity(), RemoteClient.Listener {
                 b.text = "Camera ${camera + 1}"
             }
         }.also { it.tag = "camera" })
-        tools.addView(pill("Monitor 1") { b ->
-            if (monitors > 1) {
-                monitor = (monitor + 1) % monitors
-                client?.send(JSONObject().put("t", "monitor").put("i", monitor))
-                b.text = "Monitor ${monitor + 1}"
-            }
-        }.also { it.tag = "monitor" })
+        // The monitors as they sit on the desk: a tap on one shows it.
+        monitorMap = MonitorMap(this) { i ->
+            monitor = i
+            monitorMap.current = i
+            client?.send(JSONObject().put("t", "monitor").put("i", i))
+        }.also { it.tag = "monitor" }
+        tools.addView(monitorMap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            marginEnd = dp(6)
+        })
         tools.addView(pill("900p") { b ->
             quality = (quality + 1) % QUALITIES.size
             val q = QUALITIES[quality]
@@ -364,11 +409,14 @@ class RemoteActivity : Activity(), RemoteClient.Listener {
             steadySince = SystemClock.elapsedRealtime()
             client?.send(JSONObject().put("t", "quality").put("maxW", q.w).put("maxH", q.h).put("kbps", kbps))
         }.also { it.tag = "quality" })
-        tools.addView(pill("Reset zoom") {
+        tools.addView(pill("Fit") {
             viewport.reset()
             applyViewport()
         })
-        tools.addView(pill("⌨ Keyboard") { setScreenKeys(!screenKeysOpen) }.also { it.tag = "keys" })
+        tools.addView(pill("⌨ Keyboard") {
+            autoKeyboard = false
+            setScreenKeys(!screenKeysOpen)
+        }.also { it.tag = "keys" })
         tools.addView(pill(if (portrait) "Portrait" else "Landscape") { b ->
             portrait = !portrait
             b.text = if (portrait) "Portrait" else "Landscape"
@@ -389,6 +437,7 @@ class RemoteActivity : Activity(), RemoteClient.Listener {
             orientation = LinearLayout.HORIZONTAL
             alpha = 0.6f
             visibility = View.GONE
+            addView(talkButton(roundButton("🎙", "", 0x99000000.toInt(), Color.WHITE) {}), LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(8) })
             addView(roundButton("⋯", "Show the controls", 0x99000000.toInt(), Color.WHITE) { setChrome(true) }, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(8) })
             addView(roundButton("✕", "Close remote control", 0x99000000.toInt(), Color.WHITE) { finish() }, LinearLayout.LayoutParams(dp(40), dp(40)))
         }
@@ -396,13 +445,118 @@ class RemoteActivity : Activity(), RemoteClient.Listener {
 
         // Typing while watching: a strip of the keys a phone keyboard lacks and a box for the phone's
         // keyboard, under the picture (which shrinks to make room, so nothing is covered).
-        screenKeys = LinearLayout(this).apply {
+        typingPanel {
+            autoKeyboard = false
+            setScreenKeys(false)
+        }.let { (panel, box) ->
+            screenKeys = panel
+            screenTyper = box
+        }
+        // Trackpad on the Screen tab: the picture on top, a trackpad and the mouse buttons below it.
+        screenPadGestures = GestureEngine(Viewport(1f, 1f, 1f, 1f), resources.displayMetrics.density, ::send, zoomable = false).apply { trackpad = true }
+        screenPad = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.BLACK)
+            setPadding(dp(10), dp(8), dp(10), dp(4))
+        }
+        screenPad.addView(trackpadKeys())
+        screenPadSurface = padWithScroller(screenPadGestures)
+        screenPad.addView(screenPadSurface, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, padHeight()))
+        screenPad.addView(mouseButtons(dp(48)).apply { setPadding(0, dp(6), 0, 0) })
+        screenArea = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        screenArea.addView(screenView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        screenArea.addView(screenPad, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        screenArea.addView(screenKeys, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        applyScreenPad()
+    }
+
+    /** The Screen tab's trackpad is about a quarter of the screen's height (it follows a turn). */
+    private fun padHeight(): Int = (resources.displayMetrics.heightPixels * 0.25f).toInt()
+
+    /** The trackpad under the picture shows on the Screen tab in Trackpad, unless the keyboard is open. */
+    private fun applyScreenPad() {
+        val pad = mode == SCREEN && screenGestures.trackpad && !screenKeysOpen
+        screenPad.visibility = if (pad) View.VISIBLE else View.GONE
+        // The tools go between the picture and the trackpad there, as a bar that stays (nothing of
+        // the PC's screen under them); in Direct they float over the picture and hide with the bar.
+        if (pad != toolsUnderPicture) {
+            toolsUnderPicture = pad
+            (tools.parent as? ViewGroup)?.removeView(tools)
+            if (pad) {
+                screenPad.addView(tools, 0, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            } else {
+                screenView.addView(tools, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END))
+            }
+        }
+        tools.visibility = if (chromeShown || toolsUnderPicture) View.VISIBLE else View.GONE
+        // The trackpad's own keys have the keyboard button there.
+        tools.findViewWithTag<View>("keys")?.visibility = if (mode == SCREEN && !pad) View.VISIBLE else View.GONE
+    }
+
+    /** A row of choices with the one in use lit; `onPick` hears a new choice. */
+    private fun segmented(options: List<String>, selected: Int, onPick: (Int) -> Unit): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+            background = GradientDrawable().apply {
+                setColor(getColor(R.color.surface_high))
+                cornerRadius = dp(20).toFloat()
+            }
+        }
+        val items = options.map { label ->
+            TextView(this).apply {
+                text = label
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                gravity = Gravity.CENTER
+                setPadding(dp(12), dp(5), dp(12), dp(5))
+            }
+        }
+        fun show(at: Int) = items.forEachIndexed { i, t ->
+            t.setTextColor(getColor(if (i == at) R.color.accent else R.color.muted))
+            t.background = if (i == at) GradientDrawable().apply {
+                setColor(getColor(R.color.accent_soft))
+                cornerRadius = dp(17).toFloat()
+            } else null
+            t.isSelected = i == at
+        }
+        items.forEachIndexed { i, t ->
+            t.setOnClickListener {
+                if (t.isSelected) return@setOnClickListener
+                show(i)
+                onPick(i)
+            }
+            row.addView(t)
+        }
+        show(selected)
+        return row
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        screenPadSurface.layoutParams = screenPadSurface.layoutParams.apply { height = padHeight() }
+    }
+
+    /**
+     * The PC's pointer moved (it says where while the picture is on): zoomed in, the picture follows
+     * it when it nears an edge, unless the fingers on the picture are zooming or moving it.
+     */
+    private fun onPointer(x: Int, y: Int) {
+        if (mode != SCREEN || screenGestures.busy()) return
+        if (viewport.follow(x, y, 50f * resources.displayMetrics.density)) applyViewport()
+    }
+
+    /**
+     * A strip of the keys a phone keyboard lacks and a box for the phone's keyboard, with a ✕ that
+     * calls `onClose`: (the panel, the box).
+     */
+    private fun typingPanel(onClose: () -> Unit): Pair<LinearLayout, EditText> {
+        val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(getColor(R.color.surface))
             visibility = View.GONE
         }
         val ctrl = listOf(Keysym.CONTROL_L)
-        screenKeys.addView(
+        panel.addView(
             keyRow(
                 sticky("Ctrl", Keysym.CONTROL_L), sticky("Alt", Keysym.ALT_L), sticky("Shift", Keysym.SHIFT_L),
                 key("Esc", Keysym.ESCAPE), key("Tab", Keysym.TAB), key("Enter", Keysym.RETURN), key("⌫", Keysym.BACKSPACE), key("Del", Keysym.DELETE),
@@ -417,23 +571,144 @@ class RemoteActivity : Activity(), RemoteClient.Listener {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), 0, dp(8), dp(6))
         }
-        screenTyper = newTyper("Type here: it goes to the PC").apply {
+        val box = newTyper("Type here: it goes to the PC").apply {
             setPadding(dp(12), dp(8), dp(12), dp(8))
             maxLines = 2
         }
-        line.addView(screenTyper, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        line.addView(pill("✕") { setScreenKeys(false) }.apply { contentDescription = "Hide the keyboard" }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) })
-        screenKeys.addView(line)
-        screenArea = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        screenArea.addView(screenView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        screenArea.addView(screenKeys, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        line.addView(box, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        line.addView(pill("✕") { onClose() }.apply { contentDescription = "Hide the keyboard" }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) })
+        panel.addView(line)
+        return panel to box
+    }
+
+    /** The keys above a trackpad: the keyboard, and paging through a document. */
+    private fun trackpadKeys(): View {
+        val items = listOf(
+            "⌨" to { _: Button ->
+                autoKeyboard = false
+                if (mode == TOUCHPAD) setPadKeys(!padKeysOpen) else setScreenKeys(!screenKeysOpen)
+            },
+            key("Esc", Keysym.ESCAPE), key("PgUp", Keysym.PAGE_UP), key("PgDn", Keysym.PAGE_DOWN),
+            key("Home", Keysym.HOME), key("End", Keysym.END), key("⏎", Keysym.RETURN),
+        )
+        // Every key in sight (none scrolled off the edge): they share the width.
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(4), 0, dp(4))
+            items.forEachIndexed { i, (label, action) ->
+                val b = pill(label) { action(it) }.apply {
+                    setPadding(0, dp(8), 0, dp(8))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                    maxLines = 1
+                    if (label == "⌨") contentDescription = "Keyboard"
+                    if (label == "⏎") contentDescription = "Enter"
+                }
+                addView(b, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (i > 0) marginStart = dp(4) })
+            }
+        }
+    }
+
+    /** A trackpad with the side scroller down its right edge. */
+    private fun padWithScroller(engine: GestureEngine): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        addView(padSurface(engine), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        addView(WheelView(this@RemoteActivity, side = true, send = ::send), LinearLayout.LayoutParams(dp(30), ViewGroup.LayoutParams.MATCH_PARENT).apply { marginStart = dp(6) })
+    }
+
+    /**
+     * A text field on the PC got the focus (or lost it): the phone's keyboard comes up on the
+     * Screen and Touchpad tabs, and goes again if it came up this way.
+     */
+    private fun onTextFocus(on: Boolean) {
+        when (mode) {
+            SCREEN -> if (on && !screenKeysOpen) {
+                setScreenKeys(true)
+                autoKeyboard = true
+            } else if (!on && autoKeyboard && screenKeysOpen) {
+                setScreenKeys(false)
+                autoKeyboard = false
+            }
+            TOUCHPAD -> if (on && !padKeysOpen) {
+                setPadKeys(true)
+                autoKeyboard = true
+            } else if (!on && autoKeyboard && padKeysOpen) {
+                setPadKeys(false)
+                autoKeyboard = false
+            }
+        }
+    }
+
+    /** Opens or closes the Touchpad tab's keyboard. */
+    private fun setPadKeys(open: Boolean) {
+        padKeysOpen = open && mode == TOUCHPAD
+        padKeys.visibility = if (padKeysOpen) View.VISIBLE else View.GONE
+        val imm = getSystemService(InputMethodManager::class.java)
+        if (padKeysOpen) {
+            padTyper.requestFocus()
+            padTyper.post { imm.showSoftInput(padTyper, InputMethodManager.SHOW_IMPLICIT) }
+        } else {
+            imm.hideSoftInputFromWindow(padTyper.windowToken, 0)
+            padTyper.clearFocus()
+        }
+    }
+
+    /** A trackpad surface with its one-line hint. */
+    private fun padSurface(engine: GestureEngine): FrameLayout {
+        val surface = FrameLayout(this).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(getColor(R.color.surface_high), getColor(R.color.surface))).apply {
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), getColor(R.color.outline))
+            }
+        }
+        surface.addView(TouchView(this).apply { this.engine = engine }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        surface.addView(
+            TextView(this).apply {
+                text = "Slide to move · tap to click · two fingers scroll · tap, then slide to drag"
+                setTextColor(getColor(R.color.muted))
+                alpha = 0.7f
+                gravity = Gravity.CENTER
+                maxLines = 1
+                // One line on a phone held upright too: the text shrinks to fit rather than wrap.
+                setAutoSizeTextTypeUniformWithConfiguration(8, 12, 1, TypedValue.COMPLEX_UNIT_SP)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            },
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(18), Gravity.BOTTOM).apply { setMargins(dp(12), 0, dp(12), dp(8)) },
+        )
+        return surface
+    }
+
+    /** Left and Right (held down while the finger is), with the scroll wheel between them. */
+    private fun mouseButtons(height: Int): LinearLayout {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun hold(label: String, button: Int) = pill(label) {}.apply {
+            setOnTouchListener { v, e ->
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        send(Input.Button(button, true))
+                        v.isPressed = true
+                        highlight(this, true)
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        send(Input.Button(button, false))
+                        v.isPressed = false
+                        highlight(this, false)
+                    }
+                }
+                true
+            }
+        }
+        row.addView(hold("Left", 1), LinearLayout.LayoutParams(0, height, 1f).apply { marginEnd = dp(6) })
+        row.addView(WheelView(this, send = ::send), LinearLayout.LayoutParams(dp(64), height).apply { marginEnd = dp(6) })
+        row.addView(hold("Right", 3), LinearLayout.LayoutParams(0, height, 1f))
+        return row
     }
 
     /** Opens or closes the Screen tab's keyboard (the strip, the box and the phone's keyboard). */
     private fun setScreenKeys(open: Boolean) {
         screenKeysOpen = open && mode == SCREEN
         screenKeys.visibility = if (screenKeysOpen) View.VISIBLE else View.GONE
-        screenView.findViewWithTag<Button>("keys")?.let { highlight(it, screenKeysOpen) }
+        tools.findViewWithTag<Button>("keys")?.let { highlight(it, screenKeysOpen) }
+        applyScreenPad()
         val imm = getSystemService(InputMethodManager::class.java)
         if (screenKeysOpen) {
             screenTyper.requestFocus()
@@ -509,56 +784,37 @@ class RemoteActivity : Activity(), RemoteClient.Listener {
 
     private fun buildPad() {
         padView = FrameLayout(this)
-        padGestures = GestureEngine(Viewport(1f, 1f, 1f, 1f), resources.displayMetrics.density, ::send).apply { trackpad = true }
-        val pad = TouchView(this).apply {
-            engine = padGestures
-            background = GradientDrawable().apply {
-                setColor(getColor(R.color.surface))
-                cornerRadius = dp(18).toFloat()
-                setStroke(dp(1), getColor(R.color.outline))
-            }
-        }
+        padGestures = GestureEngine(Viewport(1f, 1f, 1f, 1f), resources.displayMetrics.density, ::send, zoomable = false).apply { trackpad = true }
         val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        column.addView(pad, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply { setMargins(dp(10), dp(10), dp(10), dp(6)) })
-        column.addView(
-            TextView(this).apply {
-                text = "Move with one finger · tap to click · two fingers: scroll, tap for right-click · hold, then drag"
-                setTextColor(getColor(R.color.muted))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                gravity = Gravity.CENTER
-            },
-        )
-        val buttons = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(10), dp(6), dp(10), dp(6))
+        column.addView(trackpadKeys().apply { setPadding(dp(2), dp(4), dp(2), 0) })
+        // Typing opens above the trackpad, so the phone's keyboard doesn't cover it.
+        typingPanel {
+            autoKeyboard = false
+            setPadKeys(false)
+        }.let { (panel, box) ->
+            padKeys = panel
+            padTyper = box
         }
-        fun hold(label: String, button: Int) = pill(label) {}.apply {
-            setOnTouchListener { _, e ->
-                when (e.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> send(Input.Button(button, true))
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> send(Input.Button(button, false))
-                }
-                true
-            }
-        }
-        buttons.addView(hold("Left", 1), LinearLayout.LayoutParams(0, dp(56), 1f).apply { marginEnd = dp(6) })
-        buttons.addView(hold("Middle", 2), LinearLayout.LayoutParams(0, dp(56), 0.5f).apply { marginEnd = dp(6) })
-        buttons.addView(hold("Right", 3), LinearLayout.LayoutParams(0, dp(56), 1f))
-        column.addView(buttons)
+        column.addView(padKeys)
+        column.addView(padWithScroller(padGestures), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply { setMargins(dp(10), dp(6), dp(10), dp(6)) })
+        column.addView(mouseButtons(dp(56)).apply { setPadding(dp(10), dp(6), dp(10), dp(6)) })
         val speed = SeekBar(this).apply {
             max = 100
             progress = 50
             setPadding(dp(24), dp(4), dp(24), dp(10))
-            padGestures.speed = speedOf(progress)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
                     padGestures.speed = speedOf(value)
+                    screenPadGestures.speed = speedOf(value)
                 }
 
                 override fun onStartTrackingTouch(bar: SeekBar) {}
                 override fun onStopTrackingTouch(bar: SeekBar) {}
             })
         }
+        // The trackpad under the Screen tab's picture moves at the same speed.
+        padGestures.speed = speedOf(speed.progress)
+        screenPadGestures.speed = padGestures.speed
         column.addView(TextView(this).apply {
             text = "Pointer speed"
             setTextColor(getColor(R.color.muted))
@@ -592,6 +848,13 @@ class RemoteActivity : Activity(), RemoteClient.Listener {
 
     /** A box the phone's keyboard types into: what's typed goes to the PC as it's typed. */
     private fun newTyper(hintText: String): EditText = EditText(this).apply {
+        // Emptying the box mustn't send a backspace for each character to the PC.
+        var quiet = false
+        fun clearQuietly() {
+            quiet = true
+            text.clear()
+            quiet = false
+        }
         hint = hintText
         setHintTextColor(getColor(R.color.muted))
         setTextColor(getColor(R.color.text))
@@ -605,13 +868,15 @@ class RemoteActivity : Activity(), RemoteClient.Listener {
         addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence, start: Int, before: Int, count: Int) {
+                if (quiet) return
                 if (before > 0 && count == 0) repeat(before) { tapBackspace() }
                 if (count > 0) typeText(s.subSequence(start, start + count))
             }
 
             override fun afterTextChanged(s: Editable) {
-                // The box only carries what was just typed.
-                if (s.length > 200) s.clear()
+                // The box only carries what was just typed: Enter sends the line (a chat app
+                // empties its own field then), so the box starts empty again too.
+                if (!quiet && (s.length > 200 || s.contains('\n'))) clearQuietly()
             }
         })
         setOnKeyListener { _, code, e ->
@@ -619,6 +884,7 @@ class RemoteActivity : Activity(), RemoteClient.Listener {
             if (code == KeyEvent.KEYCODE_DEL && text.isNotEmpty()) return@setOnKeyListener false
             val sym = Keysym.forAndroidKey(code) ?: return@setOnKeyListener false
             tapKey(sym)
+            if (sym == Keysym.RETURN) clearQuietly()
             true
         }
     }
@@ -731,7 +997,8 @@ class RemoteActivity : Activity(), RemoteClient.Listener {
         main.removeCallbacks(hideChrome)
         chromeShown = shown
         bar.visibility = if (shown) View.VISIBLE else View.GONE
-        tools.visibility = if (shown) View.VISIBLE else View.GONE
+        // Under the picture, beside the trackpad, the tools cover nothing: they stay.
+        tools.visibility = if (shown || toolsUnderPicture) View.VISIBLE else View.GONE
         reveal.visibility = if (shown || !showsPicture) View.GONE else View.VISIBLE
         val full = !shown && showsPicture
         if (Build.VERSION.SDK_INT >= 30) {
@@ -784,11 +1051,14 @@ class RemoteActivity : Activity(), RemoteClient.Listener {
         }
         val picture = next == SCREEN || next == CAMERA
         screenArea.visibility = if (picture) View.VISIBLE else View.GONE
-        screenView.findViewWithTag<View>("keys")?.visibility = if (next == SCREEN) View.VISIBLE else View.GONE
+        tools.findViewWithTag<View>("keys")?.visibility = if (next == SCREEN) View.VISIBLE else View.GONE
         if (next != SCREEN && screenKeysOpen) setScreenKeys(false)
-        screenView.findViewWithTag<View>("direct")?.visibility = if (next == SCREEN) View.VISIBLE else View.GONE
-        screenView.findViewWithTag<View>("monitor")?.visibility = if (next == SCREEN && monitors > 1) View.VISIBLE else View.GONE
-        screenView.findViewWithTag<Button>("camera")?.apply {
+        if (next != TOUCHPAD && padKeysOpen) setPadKeys(false)
+        autoKeyboard = false
+        tools.findViewWithTag<View>("direct")?.visibility = if (next == SCREEN) View.VISIBLE else View.GONE
+        applyScreenPad()
+        tools.findViewWithTag<View>("monitor")?.visibility = if (next == SCREEN && monitors > 1) View.VISIBLE else View.GONE
+        tools.findViewWithTag<Button>("camera")?.apply {
             visibility = if (next == CAMERA && cameraCount > 1) View.VISIBLE else View.GONE
             text = "Camera ${camera + 1}"
         }
@@ -811,10 +1081,86 @@ class RemoteActivity : Activity(), RemoteClient.Listener {
         } else {
             imm.hideSoftInputFromWindow(typer.windowToken, 0)
         }
-        setVideo(picture)
+        setVideo(picture && onScreen)
     }
 
     private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+
+    // ---- push to talk ----
+
+    /** Makes `v` a Talk button: held, the phone's microphone plays on the PC's speakers. */
+    private fun <T : TextView> talkButton(v: T): T = v.apply {
+        contentDescription = "Hold to talk through the PC's speakers"
+        visibility = if (talkAllowed) View.VISIBLE else View.GONE
+        setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    // The top bar scrolls sideways: a wobble mustn't cancel the hold.
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                    startTalk()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> stopTalk()
+            }
+            true
+        }
+        talkButtons += this
+    }
+
+    private fun startTalk() {
+        val c = client ?: return
+        if (talking || !talkAllowed) return
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 7)
+            toast("Allow the microphone, then hold Talk again")
+            return
+        }
+        talking = true
+        c.send(JSONObject().put("t", "talk").put("on", true).put("codec", "opus").put("rate", RemoteTalk.RATE).put("channels", 1))
+        talk = RemoteTalk({ pts, packet -> client?.sendFrame(RemoteProto.voiceFrame(pts, packet)) }) { why ->
+            main.post {
+                toast("Talk stopped: $why")
+                stopTalk()
+            }
+        }.start()
+        showTalking()
+        // Two-way: the first time, the phone starts listening to the PC's microphone (heard
+        // between turns: while Talk is held the PC's sound is muted here, so there's no echo).
+        if (!listenedForTalk) {
+            listenedForTalk = true
+            if (!media) {
+                toast("To hear $pcName's microphone too, turn on \"Let them see the camera and hear the microphone\" in Zazabor Home's Remote control settings.")
+            } else if (sound == "off" && wantSound == "off") {
+                askSound("mic")
+            }
+        }
+    }
+
+    private fun stopTalk() {
+        if (!talking) return
+        talking = false
+        talk?.stop()
+        talk = null
+        client?.send(JSONObject().put("t", "talk").put("on", false))
+        showTalking()
+        if (chromeShown && showsPicture) {
+            main.removeCallbacks(hideChrome)
+            main.postDelayed(hideChrome, CHROME_MS)
+        }
+    }
+
+    /** The Talk buttons show while the PC takes a voice, red while held. */
+    private fun showTalking() {
+        for (b in talkButtons) {
+            b.visibility = if (talkAllowed) View.VISIBLE else View.GONE
+            val round = b.background as? GradientDrawable
+            if (round != null) {
+                round.setColor(if (talking) getColor(R.color.bad) else 0x99000000.toInt())
+            } else {
+                b.text = if (talking) "🎙 Talking" else "🎙 Talk"
+                b.setTextColor(getColor(if (talking) R.color.bad else R.color.muted))
+            }
+        }
+    }
 
     /** Asks the PC for its sound, its microphone, or nothing; the PC's `audio` answer sets the button. */
     private fun askSound(src: String) {
@@ -872,7 +1218,7 @@ class RemoteActivity : Activity(), RemoteClient.Listener {
         internet = tryHost.internet
         if (internet) {
             quality = INTERNET_QUALITY
-            screenView.findViewWithTag<Button>("quality")?.text = QUALITIES[quality].label
+            tools.findViewWithTag<Button>("quality")?.text = QUALITIES[quality].label
         }
         val q = QUALITIES[quality]
         targetKbps = q.kbps
@@ -881,7 +1227,7 @@ class RemoteActivity : Activity(), RemoteClient.Listener {
         if (lostSince == 0L) showStatus(if (internet) "Asking $pcName over the internet…" else "Asking $pcName…")
         thread(name = "zrem-start", isDaemon = true) {
             try {
-                val ask = JSONObject().put("t", "remote.start").put("maxW", q.w).put("maxH", q.h).put("fps", 30).put("kbps", kbps).put("video", showsPicture)
+                val ask = JSONObject().put("t", "remote.start").put("maxW", q.w).put("maxH", q.h).put("fps", 30).put("kbps", kbps).put("video", showsPicture && onScreen)
                 val re = LinkService.request(ask, 75_000)
                 val wss = if (tryHost.internet) {
                     re.optString("wss").takeIf { it.startsWith("wss://") } ?: throw java.io.IOException("$pcName didn't say where to connect over the internet. Update Zazabor Home.")
@@ -896,7 +1242,7 @@ class RemoteActivity : Activity(), RemoteClient.Listener {
                 }
                 lastHeard = SystemClock.elapsedRealtime()
                 client = c
-                videoOn = showsPicture
+                videoOn = showsPicture && onScreen
                 main.post { applyInfo(re) }
                 c.start(this)
                 main.post {
@@ -985,8 +1331,15 @@ class RemoteActivity : Activity(), RemoteClient.Listener {
     private fun applyInfo(info: JSONObject) {
         picW = info.optInt("w", picW)
         picH = info.optInt("h", picH)
-        monitors = info.optJSONArray("monitors")?.length() ?: monitors
+        info.optJSONArray("monitors")?.let { arr ->
+            monitors = arr.length()
+            monitorMap.monitors = Monitor.list(arr)
+        }
+        val was = monitor
         monitor = info.optInt("monitor", monitor)
+        monitorMap.current = monitor
+        // Another monitor starts whole on the phone, as a zoomed-in corner of it would mislead.
+        if (monitor != was) viewport.reset()
         viewOnly = info.optBoolean("viewOnly", viewOnly)
         media = info.optBoolean("media", media)
         cameraCount = info.optJSONArray("cameras")?.length() ?: cameraCount
@@ -998,15 +1351,15 @@ class RemoteActivity : Activity(), RemoteClient.Listener {
         viewport.picW = picW.toFloat()
         viewport.picH = picH.toFloat()
         applyViewport()
-        screenView.findViewWithTag<Button>("monitor")?.apply {
-            text = "Monitor ${monitor + 1}"
-            visibility = if (monitors > 1 && mode == SCREEN) View.VISIBLE else View.GONE
-        }
-        screenView.findViewWithTag<Button>("camera")?.apply {
+        monitorMap.visibility = if (monitors > 1 && mode == SCREEN) View.VISIBLE else View.GONE
+        tools.findViewWithTag<Button>("camera")?.apply {
             text = "Camera ${camera + 1}"
             visibility = if (cameraCount > 1 && mode == CAMERA) View.VISIBLE else View.GONE
         }
         if (viewOnly) statsLabel.text = "view only"
+        talkAllowed = info.optBoolean("talk", false) && !viewOnly
+        if (!talkAllowed) stopTalk()
+        showTalking()
         startDecoder(restart = true)
     }
 
@@ -1033,6 +1386,15 @@ class RemoteActivity : Activity(), RemoteClient.Listener {
             }
             "audio" -> main.post { onAudioInfo(msg) }
             "notice" -> main.post { toast(msg.optString("text")) }
+            "textfocus" -> {
+                val on = msg.optBoolean("on")
+                main.post { onTextFocus(on) }
+            }
+            "pointer" -> {
+                val x = msg.optInt("x", -1)
+                val y = msg.optInt("y", -1)
+                if (x in 0..65535 && y in 0..65535) main.post { onPointer(x, y) }
+            }
             "error" -> main.post { showStatus(msg.optString("error", "The PC stopped the session"), actions = true) }
             "end" -> {}
         }
@@ -1044,7 +1406,8 @@ class RemoteActivity : Activity(), RemoteClient.Listener {
     }
 
     override fun onAudio(plain: ByteArray) {
-        audio?.feed(plain)
+        // While Talk is held the PC's sound waits (half duplex, like a walkie-talkie: no echo).
+        if (!talking) audio?.feed(plain)
     }
 
     /**
@@ -1074,6 +1437,7 @@ class RemoteActivity : Activity(), RemoteClient.Listener {
         main.post {
             if (isFinishing || ended) return@post
             ticker.stop()
+            stopTalk()
             // No frozen picture and no sound left playing: the session is gone.
             client = null
             decoder?.release()
@@ -1131,17 +1495,33 @@ class RemoteActivity : Activity(), RemoteClient.Listener {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        main.removeCallbacks(endInBackground)
+        if (onScreen) return
+        onScreen = true
+        setVideo(showsPicture)
+    }
+
     override fun onStop() {
         super.onStop()
-        // The session ends when the screen leaves: the PC shows a red pill for as long as it runs.
-        if (!isChangingConfigurations) finish()
+        if (isChangingConfigurations || isFinishing) return
+        // Another app came in front: the session stays (the connection, the PC's sound, the
+        // watchdog), but the PC stops sending a picture nobody sees, and the mic stops. Coming back
+        // shows the picture again; a session forgotten in the background ends on its own.
+        onScreen = false
+        stopTalk()
+        setVideo(false)
+        main.postDelayed(endInBackground, BACKGROUND_END_MS)
     }
 
     override fun onDestroy() {
         ended = true
         main.removeCallbacks(hideChrome)
         main.removeCallbacks(reconnect)
+        main.removeCallbacks(endInBackground)
         ticker.stop()
+        stopTalk()
         client?.send(JSONObject().put("t", "stop"))
         decoder?.release()
         audio?.release()

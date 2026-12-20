@@ -5,6 +5,8 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sign
 import kotlin.math.sqrt
 
 /** One finger on the screen. */
@@ -60,6 +62,29 @@ class Viewport(var viewW: Float, var viewH: Float, var picW: Float, var picH: Fl
         ty = 0f
     }
 
+    /** Where a 0..65535 position on the PC's monitor is in the view, as it's zoomed now. */
+    fun fromWire(x: Int, y: Int): FloatArray {
+        val f = fit()
+        return floatArrayOf(f[0] + tx + x / 65535f * f[2] * zoom, f[1] + ty + y / 65535f * f[3] * zoom)
+    }
+
+    /**
+     * Zoomed in, keeps the PC's pointer in sight: when it comes within `margin` of an edge of the
+     * view (or past it), the picture moves so the pointer is in the middle again on that axis
+     * (only that one, so following a line of text doesn't jolt the picture up and down). True if
+     * the picture moved.
+     */
+    fun follow(x: Int, y: Int, margin: Float): Boolean {
+        if (zoom <= 1.01f || viewW <= 0f || viewH <= 0f) return false
+        val (px, py) = fromWire(x, y).let { it[0] to it[1] }
+        val (ox, oy) = tx to ty
+        if (px < margin || px > viewW - margin) tx += viewW / 2f - px
+        if (py < margin || py > viewH - margin) ty += viewH / 2f - py
+        if (tx == ox && ty == oy) return false
+        clamp()
+        return tx != ox || ty != oy
+    }
+
     /**
      * While zoomed, a finger near an edge of the view slides the picture that way, so what's off
      * screen can be reached with the finger that also moves the pointer. Deeper into the edge band
@@ -104,11 +129,165 @@ class Viewport(var viewW: Float, var viewH: Float, var picW: Float, var picH: Fl
     }
 }
 
+/**
+ * How much further a scroll goes at this finger speed (dp per millisecond): slow slides keep one
+ * notch per step, a quick swipe goes up to four times as far.
+ */
+fun scrollGain(dpPerMs: Float): Float = 1f + ((dpPerMs - 0.25f) * 1.5f).coerceIn(0f, 3f)
+
+/** A finger's speed along a scroll, smoothed over the last few touch events. */
+class ScrollSpeed(private val pxPerDp: Float) {
+    private var lastT = -1L
+    /** dp per millisecond. */
+    var dpPerMs = 0f
+        private set
+
+    fun reset() {
+        lastT = -1L
+        dpPerMs = 0f
+    }
+
+    /** The finger moved `px` since the last event, at time `t`; the gain for this step. */
+    fun step(px: Float, t: Long): Float {
+        if (lastT >= 0) {
+            val now = abs(px) / pxPerDp / max(1L, t - lastT).toFloat()
+            dpPerMs = if (dpPerMs == 0f) now else dpPerMs * 0.6f + now * 0.4f
+        }
+        lastT = t
+        return scrollGain(dpPerMs)
+    }
+
+    /** Milliseconds since the last step. */
+    fun idleFor(t: Long): Long = if (lastT < 0) Long.MAX_VALUE else t - lastT
+}
+
 /** The pointer's speed: slow movements stay precise, quick ones cover the screen. */
 fun accelerate(delta: Float, speed: Float): Float {
     val a = abs(delta)
     val gain = speed * (1f + min(a, 40f) / 20f)
     return delta * gain
+}
+
+/**
+ * The scroll wheel between the Left and Right buttons: dragged down it scrolls down (like a mouse
+ * wheel rolled towards you), sideways it scrolls left or right, about one notch per `notchPx` of
+ * travel. A drag keeps to the axis it starts along, so a long roll down doesn't drift sideways. A
+ * tap is a middle click. Each notch goes out whole (eight eighths, the wire's unit), so the tick
+ * the phone gives under the finger is a click on the PC. The side scroller along the trackpad is the
+ * same with `upDownOnly` and no tap button.
+ */
+class WheelRoll(
+    private val notchPx: Float,
+    private val slop: Float,
+    private val upDownOnly: Boolean = false,
+    private val tapButton: Int? = 2,
+    /** A quick slide that's still moving when the finger lifts keeps scrolling, slowing down. */
+    private val flings: Boolean = false,
+    private val pxPerDp: Float = 1f,
+    private val send: (Input) -> Unit,
+) {
+    private val speed = ScrollSpeed(pxPerDp)
+    /** The fling's speed along the axis, px per millisecond (0: none). */
+    private var flingV = 0f
+    val flinging: Boolean get() = flingV != 0f
+
+    /** How far the ridges have rolled, for drawing them. */
+    var roll = 0f
+        private set
+    private var downAt = 0L
+    private var startX = 0f
+    private var startY = 0f
+    private var lastX = 0f
+    private var lastY = 0f
+    private var sideways: Boolean? = null
+    private var rem = 0f
+    private var active = false
+
+    fun down(t: Long, x: Float, y: Float) {
+        downAt = t
+        startX = x
+        startY = y
+        lastX = x
+        lastY = y
+        sideways = null
+        rem = 0f
+        active = true
+        flingV = 0f
+        speed.reset()
+        speed.step(0f, t)
+    }
+
+    /**
+     * The finger moved; the notches this sent (for a tick under the finger). With the event's time
+     * `t`, quicker slides scroll further ([scrollGain]).
+     */
+    fun move(x: Float, y: Float, t: Long? = null): Int {
+        if (!active) return 0
+        val dx = x - lastX
+        val dy = y - lastY
+        lastX = x
+        lastY = y
+        if (sideways == null) {
+            val ax = abs(x - startX)
+            val ay = abs(y - startY)
+            if (max(ax, ay) <= slop) return 0
+            if (upDownOnly && ay <= slop) return 0
+            sideways = !upDownOnly && ax > ay
+            // What it took to decide counts too, so the first notch isn't late.
+            val along = if (sideways == true) x - startX else y - startY
+            rem = along * (if (t != null) speed.step(along, t) else 1f)
+            if (sideways == false) roll += y - startY
+        } else {
+            val along = if (sideways == true) dx else dy
+            rem += along * (if (t != null) speed.step(along, t) else 1f)
+            if (sideways == false) roll += dy
+        }
+        return emit()
+    }
+
+    /** Sends the whole notches `rem` holds. */
+    private fun emit(): Int {
+        val notches = (rem / notchPx).toInt()
+        if (notches == 0) return 0
+        rem -= notches * notchPx
+        val eighths = notches * 8
+        send(if (sideways == true) Input.Wheel(eighths, 0) else Input.Wheel(0, eighths))
+        return abs(notches)
+    }
+
+    /** One frame of a fling, `ms` long: the notches it sent. Call while [flinging]. */
+    fun flingStep(ms: Float): Int {
+        if (flingV == 0f) return 0
+        rem += flingV * ms
+        roll += flingV * ms
+        flingV *= FLING_DECAY.pow(ms / 16f)
+        if (abs(flingV) < FLING_STOP * pxPerDp) flingV = 0f
+        return emit()
+    }
+
+    /** The finger lifted: a short touch that didn't roll is a middle click. */
+    fun up(t: Long, cancelled: Boolean = false) {
+        if (!active) return
+        active = false
+        // Still moving quickly when it lifted (not held still first): it keeps going.
+        if (flings && !cancelled && sideways == false && speed.idleFor(t) < 50 && speed.dpPerMs > FLING_MIN) {
+            flingV = speed.dpPerMs * pxPerDp * sign(lastY - startY)
+        }
+        val button = tapButton
+        if (button != null && !cancelled && sideways == null && t - downAt < TAP_MS) {
+            send(Input.Button(button, true))
+            send(Input.Button(button, false))
+        }
+    }
+
+    companion object {
+        const val TAP_MS = 300L
+        /** dp per ms: slower than this at lift, no fling; it ends below [FLING_STOP]. */
+        const val FLING_MIN = 0.8f
+        const val FLING_STOP = 0.1f
+        /** What's left of the fling's speed after each 16 ms. */
+        const val FLING_DECAY = 0.94f
+    }
 }
 
 /**
@@ -118,11 +297,15 @@ fun accelerate(delta: Float, speed: Float): Float {
  * tap middle-clicks, a long press then a move drags, two fingers moving scroll or (spreading or
  * pinching) zoom the picture, and once they've zoomed, the same two fingers move it; three fingers
  * moving pan it too. A finger resting near an edge of a zoomed picture keeps sliding it that way.
+ * Trackpad mode also drags with a tap, then a slide: a finger that comes down within [tapMs] of a
+ * tap and moves holds the left button until it lifts (a second tap without moving double-clicks).
  */
 class GestureEngine(
     private val viewport: Viewport,
     private val density: Float,
     private val send: (Input) -> Unit,
+    /** Two fingers may zoom (the picture); a bare trackpad only scrolls. */
+    private val zoomable: Boolean = true,
     private val onViewport: () -> Unit = {},
 ) {
     var trackpad = false
@@ -132,7 +315,12 @@ class GestureEngine(
     private val tapMs = 280L
     private val longMs = 420L
     /** Pixels of two-finger travel for one wheel notch. */
-    private val notchPx = 36f * density
+    private val notchPx = 30f * density
+    /** How far two fingers must spread or pinch (more than they move) to zoom. */
+    private val pinchSlop = 24f * density
+    /** What two fingers are doing, decided once they've moved enough: scrolling or zooming. */
+    private var twoScroll: Boolean? = null
+    private val scrollSpeed = ScrollSpeed(density)
 
     private var count = 0
     private var downAt = 0L
@@ -147,9 +335,18 @@ class GestureEngine(
     private var wheelRemX = 0f
     private var wheelRemY = 0f
     private var longPending = false
+    /** When the last one-finger trackpad tap clicked, and whether this touch came soon after one. */
+    private var lastTapAt = Long.MIN_VALUE / 2
+    private var afterTap = false
 
     /** True while a long press is waiting for the caller to call [longPress]. */
     fun wantsLongPress(): Boolean = longPending
+
+    /**
+     * The fingers are zooming or moving the picture, or (direct mode) pointing at it: the picture
+     * mustn't move under them on its own.
+     */
+    fun busy(): Boolean = count >= 2 || (count > 0 && (pinched || peak > 1 || !trackpad))
 
     fun onTouch(t: Long, pts: List<Pt>) {
         val n = pts.size
@@ -175,11 +372,14 @@ class GestureEngine(
                 peak = 0
                 wheelRemX = 0f
                 wheelRemY = 0f
+                afterTap = trackpad && n == 1 && t - lastTapAt < tapMs
             }
             peak = max(peak, n)
             start = pts
             peakPts = pts
             longPending = n == 1
+            twoScroll = null
+            scrollSpeed.reset()
         } else {
             // A finger lifted.
             longPending = false
@@ -187,6 +387,7 @@ class GestureEngine(
                 endDrag()
             } else if (n == 0 && !moved && !pinched && t - downAt < tapMs) {
                 click(peak, peakPts)
+                lastTapAt = if (peak == 1) t else Long.MIN_VALUE / 2
             }
             start = pts
         }
@@ -250,6 +451,13 @@ class GestureEngine(
                 // The finger left over after a two-finger gesture does nothing until it lifts.
                 if ((!moved && !dragging) || peak > 1) return
                 longPending = false
+                if (afterTap && !dragging) {
+                    // Tap, then slide: the button goes down where the pointer is, then it moves.
+                    afterTap = false
+                    lastTapAt = Long.MIN_VALUE / 2
+                    dragging = true
+                    send(Input.Button(1, true))
+                }
                 if (trackpad) {
                     val rx = accelerate(dx, speed).toInt()
                     val ry = accelerate(dy, speed).toInt()
@@ -263,19 +471,28 @@ class GestureEngine(
             2 -> {
                 val before = spread(last)
                 val now = spread(pts)
-                // Spreading or pinching zooms; the rest scrolls.
-                if (before > 0f && abs(now - before) > abs(hypot(dx, dy)) * 0.8f && abs(now - before) > 1f) {
-                    pinched = true
-                    viewport.zoomAt(now / before, c[0], c[1])
+                if (twoScroll == null && start.size == 2) {
+                    // Decided once, from where the fingers came down, so a wobble in the gap
+                    // between them doesn't turn a scroll into a zoom halfway.
+                    val stretch = abs(now - spread(start))
+                    val travel = hypot(c[0] - centroid(start)[0], c[1] - centroid(start)[1])
+                    twoScroll = when {
+                        zoomable && stretch > pinchSlop && stretch > travel -> false
+                        travel > slop -> true
+                        else -> null
+                    }
+                    if (twoScroll == false) pinched = true
+                }
+                if (twoScroll == false) {
+                    // Spreading or pinching zooms, and the same two fingers move the picture.
+                    if (before > 0f) viewport.zoomAt(now / before, c[0], c[1])
                     viewport.pan(dx, dy)
                     onViewport()
-                } else if (pinched) {
-                    // After zooming, the same two fingers move the picture (like a photo).
-                    viewport.pan(dx, dy)
-                    onViewport()
-                } else if (moved) {
-                    wheelRemX += dx
-                    wheelRemY += dy
+                } else if (twoScroll == true) {
+                    // Quicker fingers scroll further.
+                    val gain = scrollSpeed.step(hypot(dx, dy), t)
+                    wheelRemX += dx * gain
+                    wheelRemY += dy * gain
                     val ex = (wheelRemX / notchPx * 8f).toInt()
                     val ey = (wheelRemY / notchPx * 8f).toInt()
                     if (ex != 0 || ey != 0) {

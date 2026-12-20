@@ -233,4 +233,230 @@ class RemoteGesturesTest {
         e.onTouch(32, one(800f, 450f))
         assertFalse(e.edgeTick())
     }
+
+    @Test
+    fun aTapThenASlideDragsWithTheLeftButton() {
+        val e = engine(trackpad = true)
+        e.onTouch(0, one(500f, 500f))
+        e.onTouch(80, emptyList()) // the tap clicks
+        e.onTouch(200, one(500f, 500f)) // down again, 120 ms later
+        e.onTouch(230, one(540f, 500f)) // and slides
+        e.onTouch(260, one(600f, 500f))
+        e.onTouch(300, emptyList())
+        val buttons = sent.filterIsInstance<Input.Button>()
+        assertEquals(listOf(Input.Button(1, true), Input.Button(1, false), Input.Button(1, true), Input.Button(1, false)), buttons)
+        // The second press comes before the moves, the release after them.
+        val press = sent.lastIndexOf(Input.Button(1, true))
+        assertTrue(sent.subList(press, sent.size - 1).drop(1).all { it is Input.MoveRel })
+        assertTrue(sent.subList(press, sent.size).any { it is Input.MoveRel })
+    }
+
+    @Test
+    fun aSlideLongAfterATapOnlyMoves() {
+        val e = engine(trackpad = true)
+        e.onTouch(0, one(500f, 500f))
+        e.onTouch(80, emptyList())
+        e.onTouch(600, one(500f, 500f))
+        e.onTouch(630, one(560f, 500f))
+        e.onTouch(660, emptyList())
+        assertEquals(2, sent.count { it is Input.Button })
+    }
+
+    @Test
+    fun twoQuickTapsDoubleClickAndTheHoldThenDragStillWorks() {
+        val e = engine(trackpad = true)
+        e.onTouch(0, one(500f, 500f))
+        e.onTouch(80, emptyList())
+        e.onTouch(150, one(500f, 500f))
+        e.onTouch(220, emptyList())
+        assertEquals(listOf(Input.Button(1, true), Input.Button(1, false), Input.Button(1, true), Input.Button(1, false)), sent)
+        sent.clear()
+        e.onTouch(2000, one(500f, 500f))
+        e.longPress(2450)
+        e.onTouch(2500, one(560f, 500f))
+        e.onTouch(2600, emptyList())
+        assertEquals(Input.Button(1, true), sent.first())
+        assertEquals(Input.Button(1, false), sent.last())
+    }
+
+    @Test
+    fun aDirectTapThenSlideDoesNotDrag() {
+        val e = engine()
+        e.onTouch(0, one(500f, 500f))
+        e.onTouch(80, emptyList())
+        e.onTouch(200, one(500f, 500f))
+        e.onTouch(230, one(560f, 500f))
+        e.onTouch(260, emptyList())
+        assertEquals(2, sent.count { it is Input.Button })
+    }
+
+    @Test
+    fun theEngineIsBusyWhileFingersZoomOrPoint() {
+        val pad = engine(trackpad = true)
+        assertFalse(pad.busy())
+        pad.onTouch(0, one(500f, 500f))
+        assertFalse(pad.busy()) // one finger moving the pointer: the picture may follow it
+        pad.onTouch(10, two(500f, 500f, 600f, 500f))
+        assertTrue(pad.busy())
+        pad.onTouch(20, one(500f, 500f))
+        assertTrue(pad.busy()) // what's left of a two-finger gesture
+        pad.onTouch(30, emptyList())
+        assertFalse(pad.busy())
+        val direct = engine()
+        direct.onTouch(0, one(500f, 500f))
+        assertTrue(direct.busy())
+    }
+
+    @Test
+    fun theWheelScrollsOneNotchPer22Units() {
+        val w = WheelRoll(22f, 6f) { sent += it }
+        w.down(0, 30f, 100f)
+        assertEquals(0, w.move(30f, 104f)) // within the slop
+        assertEquals(1, w.move(30f, 125f)) // 25 down: a notch down
+        assertEquals(0, w.move(30f, 140f))
+        assertEquals(1, w.move(30f, 150f))
+        assertEquals(listOf(Input.Wheel(0, 8), Input.Wheel(0, 8)), sent)
+        assertEquals(50f, w.roll, 0.01f) // the ridges rolled with the finger
+        w.up(400)
+        sent.clear()
+        // Up, quickly: two notches up at once.
+        w.down(1000, 30f, 100f)
+        assertEquals(2, w.move(30f, 54f))
+        assertEquals(listOf(Input.Wheel(0, -16)), sent)
+        w.up(1100)
+        assertTrue(sent.none { it is Input.Button })
+    }
+
+    @Test
+    fun theWheelDraggedSidewaysScrollsLeftAndRightAndKeepsToIt() {
+        val w = WheelRoll(22f, 6f) { sent += it }
+        w.down(0, 30f, 100f)
+        w.move(54f, 103f) // right: a notch to the right
+        w.move(80f, 130f) // the finger drifts down too: still sideways only
+        w.move(20f, 130f) // back left
+        assertTrue(sent.all { it is Input.Wheel && it.dy == 0 })
+        assertEquals(Input.Wheel(8, 0), sent.first())
+        assertTrue(sent.any { (it as Input.Wheel).dx < 0 })
+    }
+
+    @Test
+    fun aTapOnTheWheelIsAMiddleClick() {
+        val w = WheelRoll(22f, 6f) { sent += it }
+        w.down(0, 30f, 100f)
+        w.move(32f, 102f)
+        w.up(120)
+        assertEquals(listOf(Input.Button(2, true), Input.Button(2, false)), sent)
+        sent.clear()
+        w.down(1000, 30f, 100f)
+        w.up(1600) // held too long: nothing
+        w.down(2000, 30f, 100f)
+        w.up(2050, cancelled = true)
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun aZoomedPictureFollowsThePointerNearAnEdge() {
+        val v = Viewport(1600f, 900f, 1600f, 900f)
+        assertFalse(v.follow(65535, 65535, 50f)) // not zoomed: nothing to do
+        v.zoomAt(2f, 800f, 450f) // shows the middle half: 400..1200 x 225..675 of the picture
+        val p = v.fromWire(32768, 32768)
+        assertEquals(800f, p[0], 1f)
+        assertFalse(v.follow(32768, 32768, 50f)) // in the middle: still
+        // Near the right edge: the picture moves left so the pointer is in the middle across,
+        // and stays where it was up and down.
+        val ty = v.ty
+        val x = (1180f / 1600f * 65535).toInt()
+        assertTrue(v.follow(x, 32768, 50f))
+        assertEquals(800f, v.fromWire(x, 32768)[0], 1f)
+        assertEquals(ty, v.ty, 0.01f)
+        // At the picture's own corner it goes as far as it can, and no further.
+        assertTrue(v.follow(65535, 65535, 50f))
+        assertFalse(v.follow(65535, 65535, 50f))
+        assertEquals(1600f, v.fromWire(65535, 65535)[0], 1f)
+    }
+
+    @Test
+    fun theSideScrollerOnlyScrollsUpAndDownAndATapDoesNothing() {
+        val side = WheelRoll(22f, 6f, upDownOnly = true, tapButton = null) { sent += it }
+        side.down(0, 15f, 100f)
+        assertEquals(0, side.move(60f, 104f)) // sideways: nothing
+        assertEquals(1, side.move(60f, 126f)) // down: a notch down
+        side.move(90f, 126f)
+        side.up(500)
+        assertEquals(listOf(Input.Wheel(0, 8)), sent)
+        sent.clear()
+        side.down(1000, 15f, 100f)
+        side.up(1050)
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun twoFingersLandingUnevenlyStillScrollTheTrackpad() {
+        // Real fingers: the second lands a moment later and the gap wobbles while they move.
+        val e = GestureEngine(Viewport(1f, 1f, 1f, 1f), 1f, { sent += it }, zoomable = false).also { it.trackpad = true }
+        e.onTouch(0, two(500f, 500f, 600f, 500f))
+        e.onTouch(8, two(500f, 498f, 606f, 497f)) // the gap grew 6 px, the fingers barely moved
+        var y = 497f
+        for (k in 1..20) {
+            y -= 8f
+            e.onTouch(8L + k * 8, two(500f, y, 606f + (k % 3), y))
+        }
+        val wheel = sent.filterIsInstance<Input.Wheel>()
+        assertTrue("scrolled ${wheel.sumOf { it.dy }}", wheel.sumOf { it.dy } >= 24)
+    }
+
+    @Test
+    fun onThePictureAWobbleDoesNotZoomButASpreadDoes() {
+        val v = Viewport(1600f, 900f, 1600f, 900f)
+        val e = GestureEngine(v, 1f, { sent += it })
+        e.onTouch(0, two(500f, 500f, 600f, 500f))
+        e.onTouch(8, two(500f, 498f, 606f, 497f))
+        for (k in 1..10) e.onTouch(8L + k * 8, two(500f, 497f - k * 8, 606f, 497f - k * 8))
+        assertEquals(1f, v.zoom, 0.001f)
+        assertTrue(sent.any { it is Input.Wheel })
+    }
+
+    @Test
+    fun aQuickSwipeScrollsFurtherThanASlowOne() {
+        fun notches(ms: Long): Int {
+            val out = mutableListOf<Input>()
+            val w = WheelRoll(22f, 6f, upDownOnly = true, tapButton = null) { out += it }
+            w.down(0, 15f, 0f)
+            // 220 px in 20 steps, over `ms` milliseconds.
+            for (k in 1..20) w.move(15f, k * 11f, k * ms / 20)
+            return out.filterIsInstance<Input.Wheel>().sumOf { it.dy } / 8
+        }
+        val slow = notches(1100) // 0.2 px/ms: about one notch per 22 px
+        val fast = notches(100) // 2.2 px/ms
+        assertEquals(10, slow)
+        assertTrue("fast $fast slow $slow", fast >= slow * 3)
+    }
+
+    @Test
+    fun aFlickOnTheSideScrollerKeepsScrollingAndSlowsDown() {
+        val w = WheelRoll(22f, 6f, upDownOnly = true, tapButton = null, flings = true) { sent += it }
+        w.down(0, 15f, 0f)
+        for (k in 1..10) w.move(15f, k * 20f, k * 10L) // 2 px/ms
+        w.up(100)
+        val during = sent.size
+        var frames = 0
+        while (w.flinging && frames < 500) {
+            w.flingStep(16f)
+            frames++
+        }
+        assertTrue("fling sent ${sent.size - during}", sent.size > during)
+        assertTrue(frames in 10..200)
+        // A finger down stops it at once.
+        w.down(5000, 15f, 0f)
+        assertFalse(w.flinging)
+    }
+
+    @Test
+    fun aSlideThatStopsBeforeLiftingDoesNotFling() {
+        val w = WheelRoll(22f, 6f, upDownOnly = true, tapButton = null, flings = true) { sent += it }
+        w.down(0, 15f, 0f)
+        for (k in 1..10) w.move(15f, k * 20f, k * 10L)
+        w.up(400) // held still for 300 ms first
+        assertFalse(w.flinging)
+    }
 }

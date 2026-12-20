@@ -13,6 +13,8 @@ object RemoteProto {
     const val K_VIDEO = 0x10
     /** The PC's sound: `11 ‖ flags ‖ pts µs (8) ‖ one Opus packet`. */
     const val K_AUDIO = 0x11
+    /** Phone → PC, push to talk: `12 ‖ flags ‖ pts µs (8) ‖ one Opus packet` (48 kHz mono). */
+    const val K_VOICE = 0x12
     const val K_INPUT = 0x20
     const val MAX_FRAME = 4 shl 20
     const val F_KEY = 1
@@ -105,6 +107,15 @@ object RemoteProto {
         var pts = 0L
         for (i in 2 until 10) pts = (pts shl 8) or (plain[i].toLong() and 0xff)
         return Video((plain[1].toInt() and F_KEY) != 0, pts, 10)
+    }
+
+    /** A push-to-talk frame's plaintext: the phone's voice for the PC's speakers. */
+    fun voiceFrame(ptsUs: Long, packet: ByteArray): ByteArray {
+        val out = ByteArray(10 + packet.size)
+        out[0] = K_VOICE.toByte()
+        for (i in 0 until 8) out[2 + i] = (ptsUs ushr (8 * (7 - i))).toByte()
+        packet.copyInto(out, 10)
+        return out
     }
 
     /** Where an audio frame's Opus packet starts. */

@@ -39,6 +39,17 @@ pub fn to_pixel(v: u16, origin: i32, size: u32) -> i32 {
     origin + ((v as u64 * size.saturating_sub(1) as u64 + 32767) / 65535) as i32
 }
 
+/// A pixel as 0..65535 along an axis that starts at `origin` and is `size` long (the inverse of
+/// [`to_pixel`]); None when it is off that axis.
+pub fn from_pixel(p: i32, origin: i32, size: u32) -> Option<u16> {
+    let off = p.checked_sub(origin)?;
+    if off < 0 || off as u32 >= size.max(1) {
+        return None;
+    }
+    let span = size.saturating_sub(1).max(1) as u64;
+    Some(((off as u64 * 65535 + span / 2) / span).min(65535) as u16)
+}
+
 /// Whole wheel clicks that `delta` eighths add up to, keeping the remainder in `acc`.
 pub fn wheel_clicks(acc: &mut i32, delta: i16) -> i32 {
     *acc += delta as i32;
@@ -319,6 +330,48 @@ impl Injector {
         }
         self.unbind_scratch();
         self.flush();
+    }
+}
+
+/// Reads where the pointer is, on a display connection of its own (the phone's picture follows it).
+pub struct PointerWatch {
+    x: xlib::Xlib,
+    d: *mut xlib::Display,
+    root: xlib::Window,
+}
+
+// SAFETY: the display connection is only used by the thread that owns the watch.
+unsafe impl Send for PointerWatch {}
+
+impl PointerWatch {
+    pub fn open(display: &str) -> Result<PointerWatch> {
+        let x = xlib::Xlib::open().map_err(|_| "Xlib isn't available.".to_string())?;
+        let name = std::ffi::CString::new(display).map_err(|_| "Bad display name.".to_string())?;
+        // SAFETY: closed in Drop.
+        let d = unsafe { (x.XOpenDisplay)(name.as_ptr()) };
+        if d.is_null() {
+            return Err(format!("Couldn't open the display {display}."));
+        }
+        // SAFETY: `d` is open.
+        let root = unsafe { (x.XDefaultRootWindow)(d) };
+        Ok(PointerWatch { x, d, root })
+    }
+
+    /// The pointer's position on the whole X screen.
+    pub fn position(&self) -> Option<(i32, i32)> {
+        let (mut root, mut child) = (0, 0);
+        let (mut rx, mut ry, mut wx, mut wy) = (0, 0, 0, 0);
+        let mut mask = 0;
+        // SAFETY: `d` is open and every out-pointer is a live local.
+        let on_screen = unsafe { (self.x.XQueryPointer)(self.d, self.root, &mut root, &mut child, &mut rx, &mut ry, &mut wx, &mut wy, &mut mask) };
+        (on_screen != 0).then_some((rx, ry))
+    }
+}
+
+impl Drop for PointerWatch {
+    fn drop(&mut self) {
+        // SAFETY: opened in `open`, closed once.
+        unsafe { (self.x.XCloseDisplay)(self.d) };
     }
 }
 
