@@ -19,19 +19,36 @@ export interface Appearance {
   zoomCurve: Curve;
   /** Extra CSS applied on top of Zazabor's own. */
   customCss: string;
+  /** Which default look the config was saved under (1 amber, 2 Rickshaw Neon, 3 Taka Note): older
+   *  configs still on that look's default accent and tone move to the current ones, once. */
+  look: number;
 }
 
-const DEFAULT_ACCENT = "#eaa53f";
+/** Taka Note's plum (2026-12-20). Amber, then Rickshaw Neon's pink, were the defaults before. */
+const DEFAULT_ACCENT = "#5b3a6e";
+const LOOK = 3;
+const OLD_DEFAULTS: Record<number, { accent: string; tone: string }> = { 1: { accent: "#eaa53f", tone: "charcoal" }, 2: { accent: "#ff2d8a", tone: "neon" } };
+const DEFAULT_TONE = "note";
 
-export const ACCENTS = [DEFAULT_ACCENT, "#e8664a", "#e85d8f", "#a77bf3", "#5b8def", "#3fb8c9", "#4cbb7f", "#c9cbd1"];
+export const ACCENTS = [DEFAULT_ACCENT, "#1e7a4a", "#a87422", "#a2385c", "#1f5f8b", "#ff2d8a", "#eaa53f", "#00d0c0"];
 
 type Tone = { label: string; bg: string; raised: string; glass: string };
 
 /**
  * Background tones, each in a dark and a light version: the window backdrop, solid raised
- * surfaces, and the tint of the frosted glass (as "r, g, b"). Charcoal matches the stylesheet.
+ * surfaces, and the tint of the frosted glass (as "r, g, b"). Night (neon) matches the stylesheet.
  */
-export const TONES: Record<"charcoal" | "black" | "slate" | "warm" | "graphite", { dark: Tone; light: Tone }> = {
+export const TONES: Record<"note" | "neon" | "charcoal" | "black" | "slate" | "warm" | "graphite", { dark: Tone; light: Tone }> = {
+  // Taka Note's ground: deep note green, or banknote paper. The stylesheet's default.
+  note: {
+    dark: { label: "Note", bg: "#0b1712", raised: "#12221b", glass: "18, 34, 27" },
+    light: { label: "Paper", bg: "#edf2ec", raised: "#e1e9e0", glass: "249, 251, 248" },
+  },
+  // Rickshaw Neon's ground (the phone's look): night blue, or a cool daylight white.
+  neon: {
+    dark: { label: "Night", bg: "#0b0f1e", raised: "#151a2e", glass: "22, 27, 50" },
+    light: { label: "Day", bg: "#eef0f8", raised: "#e2e5f0", glass: "252, 252, 255" },
+  },
   charcoal: {
     dark: { label: "Charcoal", bg: "#0f1013", raised: "#1a1c20", glass: "28, 30, 35" },
     light: { label: "Soft", bg: "#e9ebef", raised: "#dfe2e7", glass: "248, 248, 250" },
@@ -65,7 +82,7 @@ export const ZOOM_CURVES: { label: string; curve: Curve }[] = [
 ];
 
 export const DEFAULT_APPEARANCE: Appearance = {
-  mode: "dark", layout: "justified", gap: 2, radius: 0, accent: DEFAULT_ACCENT, tone: "charcoal", zoomCurve: WHEEL_CURVE, customCss: "",
+  mode: "dark", layout: "justified", gap: 2, radius: 0, accent: DEFAULT_ACCENT, tone: DEFAULT_TONE, zoomCurve: WHEEL_CURVE, customCss: "", look: LOOK,
 };
 
 const isNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
@@ -73,6 +90,14 @@ const isNumber = (v: unknown): v is number => typeof v === "number" && Number.is
 /** Fills in missing or invalid fields, e.g. from an older saved config. */
 export function normalizeAppearance(raw: Partial<Appearance> | undefined): Appearance {
   const a = { ...DEFAULT_APPEARANCE, ...raw };
+  // A config saved under an older default look: that look's default accent and tone become the
+  // current ones. Saved files hold the default too, so the two can't be told apart; a choice made
+  // after this stays.
+  for (let look = raw?.look ?? 1; raw && look < LOOK; look++) {
+    const old = OLD_DEFAULTS[look];
+    if (typeof a.accent === "string" && a.accent.toLowerCase() === old.accent) a.accent = DEFAULT_ACCENT;
+    if (a.tone === old.tone) a.tone = DEFAULT_TONE;
+  }
   const curve = Array.isArray(a.zoomCurve) && a.zoomCurve.length === 4 && a.zoomCurve.every(isNumber) ? a.zoomCurve : WHEEL_CURVE;
   return {
     mode: a.mode === "light" || a.mode === "system" ? a.mode : "dark",
@@ -80,9 +105,10 @@ export function normalizeAppearance(raw: Partial<Appearance> | undefined): Appea
     gap: isNumber(a.gap) ? clamp(Math.round(a.gap), 0, 16) : DEFAULT_APPEARANCE.gap,
     radius: isNumber(a.radius) ? clamp(Math.round(a.radius), 0, 24) : DEFAULT_APPEARANCE.radius,
     accent: typeof a.accent === "string" && /^#[0-9a-f]{6}$/i.test(a.accent) ? a.accent.toLowerCase() : DEFAULT_ACCENT,
-    tone: a.tone in TONES ? a.tone : "charcoal",
+    tone: a.tone in TONES ? a.tone : DEFAULT_TONE,
     zoomCurve: [clamp(curve[0], 0, 1), clamp(curve[1], -1, 2), clamp(curve[2], 0, 1), clamp(curve[3], -1, 2)],
     customCss: typeof a.customCss === "string" ? a.customCss : "",
+    look: LOOK,
   };
 }
 
@@ -122,7 +148,7 @@ export function applyAppearance(a: Appearance) {
   set("focus", custom ? `rgba(${r}, ${g}, ${b}, 0.55)` : null);
 
   const tone = TONES[a.tone][light ? "light" : "dark"];
-  const own = a.tone !== "charcoal";
+  const own = a.tone !== DEFAULT_TONE;
   set("bg", own ? tone.bg : null);
   set("bg-raised", own ? tone.raised : null);
   set("glass-rgb", own ? tone.glass : null);

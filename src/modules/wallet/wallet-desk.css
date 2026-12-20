@@ -1,0 +1,309 @@
+/*
+ * Zazabor Wallet on the computer, in Taka Note (the computer's look since 2026-12-20; the phone's
+ * Wallet app is Rickshaw Neon, src/mobile/neon.css). A Bangladeshi banknote: the total is a note
+ * face in note green with a security thread and a brass seal, accounts carry coloured
+ * denomination chips, the next payment sits on a brass coin, and everything else is plain paper
+ * cards with hairline edges. The inks are the app's --note-* tokens (styles.css). Only the
+ * computer's Wallet carries `.wl-desk`; while it shows, `html.wl-desk-on` gives its dialogs and
+ * menus, which open outside it, the same paper.
+ */
+
+/* ---- paper, lines and inks */
+.wallet-module.wl-desk, html.wl-desk-on :is(.tt-overlay, .menu, .tt-popover, .wl-tip) {
+  --tn-paper: #12221b;
+  --tn-card: #142820;
+  --tn-line: #24392f;
+  --tn-coin: #2b2414;
+  --tn-coin-line: #6b5527;
+  --tn-pill: #284a3a;
+  --tn-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --tn-num: "Barlow Semi Condensed", "Fira Sans Condensed", "Roboto Condensed", "Arial Narrow", var(--font);
+  --wl-in: var(--note-in);
+  --st-critical: var(--note-red);
+  --st-warning: var(--note-brass);
+  --viz-1: #5fae84;
+  --viz-2: var(--note-plum);
+}
+:root[data-theme="light"] :is(.wallet-module.wl-desk, .wl-desk-on .tt-overlay, .wl-desk-on .menu, .wl-desk-on .tt-popover, .wl-desk-on .wl-tip) {
+  --tn-paper: #edf2ec;
+  --tn-card: #f9fbf8;
+  --tn-line: #d3ddd2;
+  --tn-coin: #f3e6c8;
+  --tn-coin-line: #a87422;
+  --tn-pill: #cfe0cb;
+  --tn-shadow: 0 1px 2px rgba(15, 53, 39, 0.06), 0 4px 14px rgba(15, 53, 39, 0.05);
+  --viz-1: #1c4d3a;
+  --viz-2: var(--note-plum);
+}
+
+/* Account colours: the inks of the notes (a denomination chip is solid, its words white). */
+.wl-desk, .wl-desk-on .tt-overlay {
+  & .wl-c-blue, & .wl-c-indigo { --tone: #1f5f8b; }
+  & .wl-c-pink, & .wl-c-red { --tone: #a2385c; }
+  & .wl-c-orange, & .wl-c-amber { --tone: #b0641a; }
+  & .wl-c-green, & .wl-c-teal { --tone: #1f6b4c; }
+  & .wl-c-purple { --tone: #5b3a6e; }
+}
+
+.wl-desk :is(.wl-card, .wl-tile.wl-card) {
+  border-radius: 16px; background: var(--tn-card);
+  box-shadow: inset 0 0 0 1px var(--tn-line), var(--tn-shadow);
+}
+.wl-desk .wl-card { padding: 16px 18px 18px; }
+.wl-desk .wl-card-head h3 { font-size: 16px; font-weight: 650; }
+.wl-desk .text-btn { color: var(--note-blue); font-weight: 550; }
+.wl-desk .btn { border-radius: 12px; }
+.wl-desk .btn.primary, html.wl-desk-on .tt-overlay .btn.primary { background: var(--accent); color: var(--accent-ink); box-shadow: none; }
+.wl-desk .btn.primary:hover, html.wl-desk-on .tt-overlay .btn.primary:hover { background: var(--accent-hover); }
+.wl-desk .segmented { padding: 3px; border-radius: 12px; background: var(--tn-card); box-shadow: inset 0 0 0 1px var(--tn-line); }
+.wl-desk .segmented button { border-radius: 9px; }
+.wl-desk .segmented button.active { background: var(--tn-pill); color: var(--text); }
+:is(.wl-desk, .wl-desk-on .tt-overlay) :is(.wl-hero, .wl-stat-value, .wl-account-balance, .wl-tx-amount, .wl-st-bal, .wl-table td, .wl-mini-amount, .wl-desk-acc-amount, .wl-day-net) {
+  font-family: var(--tn-num); font-variant-numeric: tabular-nums lining-nums;
+}
+
+/* ---- the sidebar: a paper column, the views, and sync at its foot */
+.wl-desk .wl-side {
+  width: 236px; margin: 12px 0 12px 12px; padding: 16px 12px 14px; border-radius: 20px;
+  background: var(--tn-card); -webkit-backdrop-filter: none; backdrop-filter: none;
+  box-shadow: inset 0 0 0 1px var(--tn-line), var(--tn-shadow);
+}
+.wl-desk .wl-side-head { padding: 2px 8px 16px; }
+.wl-desk .wl-side-head h1 { font-size: 17px; font-weight: 650; }
+.wl-desk .wl-side-mark { width: 34px; height: 34px; border-radius: 10px; background: var(--note-green); color: var(--note-brass); }
+.wl-desk .wl-navs { gap: 2px; }
+.wl-desk .wl-nav { height: 40px; padding: 0 12px; gap: 12px; border-radius: 20px; font-size: 14px; font-weight: 500; }
+.wl-desk .wl-nav:nth-child(5) { margin-top: 14px; }
+.wl-desk .wl-nav.active { background: var(--tn-pill); color: var(--text); font-weight: 600; }
+/* Home lists the accounts; the sidebar keeps to the views. */
+.wl-desk :is(.wl-side-label, .wl-side-accounts, .wl-side-total) { display: none; }
+.wl-side-sync { display: none; }
+.wl-desk .wl-side-sync { display: flex; flex-direction: column; gap: 2px; margin-top: auto; padding: 14px 8px 2px; border-top: 1px solid var(--tn-line); }
+.wl-desk .wl-side-sync-line { display: flex; align-items: center; gap: 8px; color: var(--note-in); font-size: 13px; font-weight: 600; }
+.wl-desk .wl-side-sync-line::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.wl-desk .wl-side-sync.unpaired .wl-side-sync-line { color: var(--muted); }
+.wl-desk .wl-side-sync-sub { padding-left: 16px; color: var(--muted); font-size: 12px; }
+.wl-desk .wl-side-sync-btn { margin-top: 10px; height: 40px; justify-content: center; background: transparent; box-shadow: inset 0 0 0 1px var(--tn-line); }
+
+/* A narrower window: the sidebar slims, then keeps only its icons (as wallet.css does for the old look). */
+@container (max-width: 1100px) {
+  .wl-desk .wl-side { width: 204px; }
+  .wl-desk .wl-title { font-size: 25px; }
+  /* Quick add takes a row of its own under the title, the buttons stay on the right. */
+  .wl-desk .wl-bar { flex-wrap: wrap; row-gap: 10px; }
+  .wl-desk .wl-heading { flex: 1 1 auto; min-width: 0; }
+  .wl-desk .wl-bar .wl-quick { order: 9; flex: 1 1 100%; max-width: none; margin: 0; }
+}
+@container (max-width: 900px) {
+  .wl-desk .wl-side { width: 68px; padding: 14px 8px; }
+  .wl-desk :is(.wl-side-head h1, .wl-nav span, .wl-side-sync-line, .wl-side-sync-sub) { display: none; }
+  .wl-desk .wl-side-head { justify-content: center; padding: 2px 0 16px; }
+  .wl-desk .wl-nav { justify-content: center; padding: 0; }
+  .wl-desk .wl-side-sync { align-items: center; padding: 12px 0 0; }
+  .wl-desk .wl-side-sync-btn { width: 44px; height: 44px; padding: 0; font-size: 0; gap: 0; }
+  .wl-desk .wl-new > .btn:first-child { padding: 0 14px; }
+}
+@container (max-width: 760px) {
+  .wl-desk .wl-title { display: none; }
+}
+
+/* ---- the bar: the title, Quick add as a paper field, buttons, New Transaction in plum */
+.wl-desk .wl-bar { height: auto; min-height: 76px; gap: 12px; padding: 14px 24px 8px 26px; background: transparent; -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none; }
+.wl-desk .wl-heading { gap: 14px; }
+.wl-desk .wl-title { font-size: 28px; font-weight: 650; letter-spacing: -0.01em; }
+.wl-desk .wl-month { height: 44px; padding: 0 4px; border-radius: 12px; background: var(--tn-card); box-shadow: inset 0 0 0 1px var(--tn-line); }
+.wl-desk .wl-month .icon-btn { width: 36px; height: 36px; border-radius: 10px; }
+.wl-desk .wl-month-label { font-size: 14px; }
+.wl-desk .wl-quick { max-width: 620px; }
+.wl-desk .search.wl-quick-field { height: 48px; padding: 0 16px; border-radius: 14px; background: var(--tn-card); box-shadow: inset 0 0 0 1px var(--tn-line); }
+.wl-desk .search.wl-quick-field:focus-within { box-shadow: inset 0 0 0 2px var(--accent); }
+.wl-desk .wl-quick-field .search-input { font-size: 15px; }
+.wl-desk .wl-quick-panel { border-radius: 16px; background: var(--tn-card); box-shadow: inset 0 0 0 1px var(--tn-line), 0 12px 30px rgba(0, 0, 0, 0.18); }
+.wl-desk .wl-bar > .icon-btn { width: 44px; height: 44px; border-radius: 12px; background: var(--tn-card); box-shadow: inset 0 0 0 1px var(--tn-line); }
+.wl-desk .wl-bar > .icon-btn.active { color: var(--accent); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.wl-desk .wl-new > .btn { height: 44px; }
+.wl-desk .wl-new > .btn:first-child { padding: 0 18px; border-radius: 12px 0 0 12px; }
+.wl-desk .wl-new-more { border-radius: 0 12px 12px 0; }
+.wl-desk .wl-scroll { padding: 10px 24px 40px 26px; }
+.wl-desk .wl-view { gap: 16px; }
+
+/* ---- Home: the note on top, what's due beside it, three columns under them */
+.wl-desk-home { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.wl-desk-hero { grid-column: span 7; display: grid; }
+.wl-desk-due { grid-column: span 5; display: flex; flex-direction: column; gap: 12px; }
+.wl-desk-col { grid-column: span 4; display: flex; min-width: 0; flex-direction: column; gap: 16px; }
+.wl-desk-hero, .wl-desk-due { align-self: stretch; }
+@container (max-width: 1080px) {
+  .wl-desk-hero, .wl-desk-due { grid-column: 1 / -1; }
+  .wl-desk-col { grid-column: span 6; }
+  .wl-desk-col:last-child { grid-column: 1 / -1; }
+}
+@container (max-width: 720px) {
+  .wl-desk-col { grid-column: 1 / -1; }
+}
+
+/* The total, as the face of a note: guilloché lines, microprint along the edges, a security
+   thread, a brass seal, a serial number (today's date and the count), and the amount in words. */
+.wl-note {
+  position: relative; display: flex; min-height: 232px; overflow: hidden; border-radius: 18px;
+  background: var(--note-green); color: var(--note-green-ink);
+  box-shadow: 0 6px 16px rgba(15, 53, 39, 0.22);
+}
+:root:not([data-theme="light"]) .wl-note { box-shadow: inset 0 0 0 1px #2b5543; }
+.wl-note-art { position: absolute; inset: 0; pointer-events: none; }
+.wl-note-lines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.wl-note-micro {
+  position: absolute; left: 18px; right: 18px; overflow: hidden; color: #9fc6a6; opacity: 0.7; white-space: nowrap;
+  font: 600 7px/1 var(--tn-num); letter-spacing: 1px; pointer-events: none;
+}
+.wl-note-micro.top { top: 10px; }
+.wl-note-micro.bottom { bottom: 9px; }
+.wl-note-thread { position: absolute; top: 0; bottom: 0; left: 64px; width: 8px; background: repeating-linear-gradient(180deg, #d8b55a 0 11px, #7d6a2f 11px 14px); opacity: 0.9; }
+.wl-note-seal {
+  position: absolute; top: 50%; left: 16px; display: grid; width: 38px; height: 38px; margin-top: -19px; place-items: center;
+  border-radius: 50%; background: var(--note-green); color: #e3b964; font: 600 19px var(--font);
+  box-shadow: inset 0 0 0 1.5px #e3b964;
+}
+.wl-note-face { position: relative; display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 2px; padding: 28px 28px 26px 96px; }
+.wl-note-serial { color: #e3b964; font: 700 13px var(--tn-num); letter-spacing: 0.16em; }
+.wl-note-serial span { margin-left: 8px; color: #b4d3b4; }
+.wl-note-label { margin-top: 14px; color: #b9d6b8; font-size: 14px; }
+.wl-note .wl-hero { color: #ffffff; font-size: clamp(40px, 4.6vw, 60px); font-weight: 600; letter-spacing: 0.005em; line-height: 1.05; text-shadow: none; }
+.wl-note-words { max-width: 34em; margin-top: 4px; color: #cfe5c9; font: 500 13px/1.35 var(--tn-num); letter-spacing: 0.08em; text-transform: uppercase; }
+.wl-note-sync { display: flex; align-items: center; gap: 6px; margin-top: auto; padding-top: 14px; color: #d5e9cf; font-size: 13px; }
+.wl-note-sync.off { color: #a9c4ad; }
+
+.wl-desk .wl-ph-head { display: flex; align-items: baseline; justify-content: space-between; margin: 0 4px -4px; }
+.wl-desk .wl-ph-head h3 { margin: 0; font-size: 16px; font-weight: 650; }
+
+/* Next due: the days to go on a brass coin; a rate change and the old instalment under it. */
+.wl-desk .wl-neon-due {
+  display: flex; align-items: center; gap: 14px; width: 100%; min-height: 92px; padding: 14px 18px; border: 0; border-radius: 16px;
+  background: var(--tn-card); color: inherit; font: inherit; text-align: left; cursor: pointer;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--note-brass) 45%, var(--tn-line)), var(--tn-shadow);
+}
+.wl-desk .wl-neon-due:hover { background: color-mix(in srgb, var(--note-brass) 5%, var(--tn-card)); }
+.wl-desk .wl-neon-due.late { box-shadow: inset 0 0 0 1.5px var(--note-red), var(--tn-shadow); }
+.wl-desk .wl-neon-days {
+  display: grid; flex: none; width: 54px; height: 54px; place-content: center; justify-items: center; border-radius: 50%; line-height: 1;
+  background: var(--tn-coin); color: var(--note-brass); box-shadow: inset 0 0 0 1.5px var(--tn-coin-line);
+}
+.wl-desk .wl-neon-days strong { font: 700 20px var(--tn-num); font-variant-numeric: tabular-nums; }
+.wl-desk .wl-neon-days span { margin-top: 2px; font-size: 11px; font-weight: 650; text-transform: uppercase; }
+.wl-desk .wl-neon-due.late .wl-neon-days { color: var(--note-red); background: color-mix(in srgb, var(--note-red) 10%, var(--tn-card)); box-shadow: inset 0 0 0 1.5px var(--note-red); }
+.wl-desk .wl-neon-due-text { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 2px; }
+.wl-desk .wl-neon-due-text strong { overflow: hidden; font-size: 16px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.wl-desk .wl-neon-due-text .wl-card-sub { margin: 0; }
+.wl-desk .wl-neon-due-note { color: var(--note-brass); font-size: 13px; font-weight: 600; }
+.wl-desk .wl-neon-due-amount { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.wl-desk .wl-neon-due-amount strong { font: 600 24px var(--tn-num); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.wl-desk .wl-neon-due.late .wl-neon-due-amount strong { color: var(--note-red); }
+.wl-desk .wl-neon-was { color: var(--muted); font-size: 12.5px; }
+.wl-desk .wl-neon-was s { text-decoration-thickness: 1.5px; }
+
+/* Who owes whom. */
+.wl-desk .wl-neon-people { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: 12px; }
+.wl-desk .wl-neon-person { display: flex; min-width: 0; flex-direction: column; align-items: flex-start; gap: 2px; padding: 14px 18px 8px; }
+.wl-desk .wl-neon-person-text { display: flex; width: 100%; min-width: 0; flex-direction: column; gap: 2px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.wl-desk .wl-neon-person strong { font: 600 22px var(--tn-num); font-variant-numeric: tabular-nums; }
+.wl-desk .wl-neon-person.in strong { color: var(--note-in); }
+.wl-desk .wl-neon-person.out strong { color: var(--note-brass); }
+.wl-desk .wl-neon-person .text-btn { padding: 0; }
+
+/* Today, then the month so far, one total to a line. */
+.wl-desk .wl-neon-month { display: flex; flex-direction: column; gap: 8px; }
+.wl-desk .wl-neon-today { display: flex; align-items: baseline; justify-content: space-between; padding-bottom: 12px; border-bottom: 1px solid var(--tn-line); font-size: 15px; font-weight: 600; }
+.wl-desk .wl-neon-today strong { color: var(--note-red); font: 600 24px var(--tn-num); font-variant-numeric: tabular-nums; }
+.wl-desk .wl-neon-month h3 { margin: 6px 0 0; font-size: 16px; font-weight: 650; }
+.wl-desk .wl-neon-cells { display: grid; grid-template-columns: 1fr; gap: 6px; }
+.wl-desk .wl-neon-cell { display: flex; min-width: 0; align-items: baseline; justify-content: space-between; gap: 12px; }
+.wl-desk .wl-neon-cell strong { font: 600 19px var(--tn-num); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.wl-desk .wl-neon-cell.in strong { color: var(--note-in); }
+.wl-desk .wl-neon-cell.out strong { color: var(--note-red); }
+.wl-desk .wl-neon-split { display: flex; gap: 3px; height: 6px; margin-top: 4px; }
+.wl-desk .wl-neon-split span { min-width: 6px; border-radius: 3px; }
+.wl-desk .wl-neon-split .out { background: var(--note-red); }
+.wl-desk .wl-neon-split .in { background: var(--note-in); }
+.wl-desk .wl-neon-month > .wl-card-sub { margin: 0; }
+
+/* Accounts on Home: one list, grouped, a denomination chip on each row. */
+.wl-desk-acc-list { display: flex; flex-direction: column; }
+.wl-desk-group { margin: 12px 0 2px; color: var(--muted); font-size: 12.5px; font-weight: 600; }
+.wl-desk-group:first-child { margin-top: 0; }
+.wl-desk-acc {
+  display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 48px; padding: 0 6px; margin: 0 -6px;
+  border: 0; border-radius: 10px; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer;
+  box-shadow: inset 0 -1px 0 var(--tn-line);
+}
+.wl-desk-acc:hover { background: rgba(var(--fg), 0.04); }
+.wl-desk-acc-name { overflow: hidden; font-weight: 550; text-overflow: ellipsis; white-space: nowrap; }
+.wl-desk-acc-name small { display: block; color: var(--muted); font-size: 12px; font-weight: 400; }
+.wl-desk-acc-amount { font-size: 17px; font-weight: 600; white-space: nowrap; }
+.wl-desk-acc-amount.negative { color: var(--note-red); }
+.wl-desk-acc-amount.owed { color: var(--note-brass); }
+.wl-desk .wl-neon-tag {
+  position: relative; overflow: hidden; padding: 6px 4px; border-radius: 6px; background: var(--tone, #4f6458); color: #ffffff;
+  font: 700 11px/1 var(--tn-num); letter-spacing: 0.06em; text-align: center; text-overflow: ellipsis; text-transform: uppercase; white-space: nowrap;
+}
+.wl-desk .wl-neon-tag::after { content: ""; position: absolute; inset: 0; background: repeating-radial-gradient(circle at 100% 50%, transparent 0 3px, rgba(255, 255, 255, 0.2) 3px 4px); }
+
+/* Latest, by day. */
+.wl-desk-days { display: flex; flex-direction: column; }
+.wl-desk .wl-day-head { display: flex; align-items: baseline; justify-content: space-between; margin: 14px 2px 4px; color: var(--muted); font-size: 12.5px; font-weight: 600; }
+.wl-desk .wl-day-head:first-child { margin-top: 0; }
+.wl-desk .wl-day-net { font-size: 14px; }
+.wl-desk :is(.wl-day-net, .wl-mini-amount).out { color: var(--note-red); }
+.wl-desk :is(.wl-day-net, .wl-mini-amount).in { color: var(--note-in); }
+.wl-desk-days .wl-mini-tx { min-height: 48px; border-radius: 10px; }
+
+/* ---- every page: summary tiles, account cards, plans, tables, budgets */
+.wl-desk .wl-stat-label { color: var(--muted); font-size: 13px; font-weight: 500; letter-spacing: 0; text-transform: none; }
+.wl-desk .wl-stat-value { font-size: 26px; font-weight: 600; }
+.wl-desk .wl-hero { font-weight: 600; text-shadow: none; }
+
+/* An account's card: plain paper; its colour is in its icon. */
+.wl-desk .wl-account { border-radius: 16px; background: var(--tn-card); box-shadow: inset 0 0 0 1px var(--tn-line), var(--tn-shadow); }
+.wl-desk .wl-account:hover { background: color-mix(in srgb, var(--tone, var(--accent)) 5%, var(--tn-card)); }
+.wl-desk .wl-account-name strong { color: var(--text); }
+.wl-desk .wl-account-balance { font-weight: 600; }
+.wl-desk .wl-account.wl-account-add { box-shadow: inset 0 0 0 1px var(--tn-line); background: transparent; }
+
+/* Tables and the statement: paper with hairlines. */
+.wl-desk .wl-table th { color: var(--muted); }
+.wl-desk .wl-table td { border-top: 1px solid var(--tn-line); }
+.wl-desk .wl-tx-list { overflow: hidden; border-radius: 16px; background: var(--tn-card); box-shadow: inset 0 0 0 1px var(--tn-line), var(--tn-shadow); }
+.wl-desk .wl-tx { box-shadow: inset 0 -1px 0 var(--tn-line); }
+.wl-desk .wl-tx.selected { background: var(--accent-soft); }
+.wl-desk .wl-tx-amount.out { color: var(--note-red); }
+.wl-desk .wl-tx-amount.in { color: var(--note-in); }
+.wl-desk .wl-plan-row.due, .wl-desk .wl-plan-row.missed { background: var(--accent-soft); }
+
+/* Rate changes: a brass-edged card, as on Next due. */
+.wl-desk .wl-rate-changes { padding: 14px 16px; border-radius: 14px; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--note-brass) 50%, var(--tn-line)); }
+.wl-desk .wl-rate-head > strong { color: var(--note-brass); font-size: 13px; }
+.wl-desk .wl-rate-change { border-top-color: var(--tn-line); font-variant-numeric: tabular-nums; }
+
+/* Budgets: green, brass near the limit, red stripes past it; the words say it too. */
+.wl-desk .wl-meter { border-radius: 4px; background: rgba(var(--fg), 0.08); }
+.wl-desk .wl-meter .wl-meter-fill { border-radius: 4px; background: var(--note-in); }
+.wl-desk .wl-meter.near .wl-meter-fill { background: var(--note-brass); }
+.wl-desk .wl-meter.over .wl-meter-fill { background: repeating-linear-gradient(135deg, var(--note-red) 0 6px, color-mix(in srgb, var(--note-red) 70%, black) 6px 10px); }
+.wl-desk .wl-budget-status.ok { color: var(--note-in); }
+.wl-desk .wl-budget-status.near { color: var(--note-brass); }
+.wl-desk .wl-budget-status.over { color: var(--note-red); }
+.wl-desk .wl-person-state.in { color: var(--note-in); }
+.wl-desk .wl-person-state.out { color: var(--note-brass); }
+
+/* ---- Wallet's dialogs, menus and pickers: the same paper */
+html.wl-desk-on .tt-overlay .modal {
+  border-radius: 20px; background: var(--tn-card); -webkit-backdrop-filter: none; backdrop-filter: none;
+  box-shadow: inset 0 0 0 1px var(--tn-line), 0 24px 60px rgba(0, 0, 0, 0.35);
+}
+html.wl-desk-on .tt-overlay .modal-head, html.wl-desk-on .tt-overlay .modal-foot { box-shadow: none; }
+html.wl-desk-on .tt-overlay .modal-foot .btn { height: 40px; border-radius: 12px; padding: 0 20px; }
+html.wl-desk-on .tt-overlay :is(input:not([type="checkbox"], [type="radio"]), select, textarea) { border-radius: 10px; }
+html.wl-desk-on :is(.menu, .tt-popover) { border-radius: 14px; box-shadow: inset 0 0 0 1px var(--tn-line), 0 16px 40px rgba(0, 0, 0, 0.3); }
+
+@media (prefers-reduced-motion: reduce) {
+  .wl-desk :is(.wl-account, .wl-neon-due, .wl-desk-acc) { transition: none; }
+}

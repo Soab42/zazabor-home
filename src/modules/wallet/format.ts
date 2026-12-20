@@ -123,3 +123,33 @@ export function shortDate(key: string): string {
   const d = parseDate(key);
   return d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
 }
+
+const ONES = ["", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"];
+const TENS = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+
+/** 0–99 in words: "forty-eight". */
+function belowHundred(n: number): string {
+  return n < 20 ? ONES[n] : TENS[Math.floor(n / 10)] + (n % 10 ? `-${ONES[n % 10]}` : "");
+}
+
+/**
+ * Whole taka in words, counted the Bangladeshi way (crore, lakh, thousand):
+ * 24835000 paisa → "Two lakh forty-eight thousand three hundred fifty taka".
+ */
+export function takaWords(minor: number): string {
+  let n = Math.floor(Math.abs(minor) / 100);
+  if (!n) return "Zero taka";
+  const parts: string[] = [];
+  const crore = Math.floor(n / 10_000_000);
+  n %= 10_000_000;
+  // Above 99 crore the crores are themselves counted in words ("one hundred twenty crore").
+  if (crore) parts.push(`${takaWords(crore * 100).replace(/ taka$/, "").toLowerCase()} crore`);
+  for (const [size, name] of [[100_000, "lakh"], [1_000, "thousand"], [100, "hundred"]] as const) {
+    const k = Math.floor(n / size);
+    n %= size;
+    if (k) parts.push(`${belowHundred(k)} ${name}`);
+  }
+  if (n) parts.push(belowHundred(n));
+  const text = `${minor < 0 ? "minus " : ""}${parts.join(" ")} taka`;
+  return text[0].toUpperCase() + text.slice(1);
+}

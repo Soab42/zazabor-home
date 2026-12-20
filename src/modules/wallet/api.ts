@@ -165,6 +165,8 @@ export interface Guess {
   amount: string;
   amountMinor: number | null;
   accountId: string | null;
+  /** The text named the account; false when it's the last one used. */
+  accountNamed: boolean;
   categoryId: string | null;
   date: string;
   payee: string;

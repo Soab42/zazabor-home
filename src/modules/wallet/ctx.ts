@@ -11,11 +11,15 @@ export interface Ctx {
   state(): WalletState;
   /** Hide amounts is on. */
   hidden(): boolean;
+  /** The total of all accounts is hidden: every amount is, or the total alone. */
+  totalHidden(): boolean;
   /** The month Overview and Budgets show, "YYYY-MM". */
   month(): string;
   setMonth(month: string): void;
   /** Opens the add/edit sheet: a transaction to edit, or a new one (optionally pre-filled). */
   openTx(tx?: Tx | null, preset?: Partial<NewTx>): void;
+  /** The account the page shows (Activity filtered to one account), for a new entry to start in. */
+  focusAccount(): string | null;
   /** Shows a view; Transactions can start filtered, and Loans & DPS on an account's table. */
   go(view: ViewId, filter?: Filter): void;
   toast(text: string, action?: { label: string; run: () => void }): void;

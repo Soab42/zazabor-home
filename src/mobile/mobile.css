@@ -13,40 +13,8 @@ html.phone {
 html.phone #app { display: flex; padding-top: var(--safe-top); }
 html.phone .wallet-module { position: relative; flex: 1; min-width: 0; height: 100%; overflow: hidden; }
 
-/* ---- the sidebar as a drawer */
-html.phone .wl-side {
-  position: absolute; inset: 0 auto 0 0; z-index: 30; width: min(300px, 84vw);
-  padding-bottom: calc(12px + var(--safe-bottom));
-  background: var(--bg-raised, var(--bg)); translate: -105% 0;
-  transition: translate var(--dur-med, 0.22s) var(--ease-out, ease-out);
-  box-shadow: 0 0 40px rgba(0, 0, 0, 0.35);
-}
-html.phone .drawer-open .wl-side { translate: 0 0; }
-html.phone .phone-scrim {
-  position: absolute; inset: 0; z-index: 29; background: rgba(0, 0, 0, 0.45);
-  opacity: 0; pointer-events: none; transition: opacity var(--dur-med, 0.22s);
-}
-html.phone .drawer-open .phone-scrim { opacity: 1; pointer-events: auto; }
-html.phone .wl-nav { min-height: 44px; }
-
-/* ---- the bar: menu, title and buttons on the first row; the month and quick add on the second */
-html.phone .wl-bar { flex-wrap: wrap; height: auto; row-gap: 8px; column-gap: 4px; padding: 8px 10px 10px; }
-html.phone .wl-heading { display: contents; }
-
-html.phone .wl-title { order: 1; flex: 1; min-width: 0; font-size: var(--text-md, 16px); overflow: hidden; text-overflow: ellipsis; }
-html.phone .wl-bar > .icon-btn, html.phone .wl-new { order: 2; }
-html.phone .wl-bar > .phone-menu { order: 0; margin-left: -4px; }
-html.phone .phone-break { order: 3; flex-basis: 100%; height: 0; }
-html.phone .wl-month { order: 4; flex: none; }
-html.phone .wl-quick { order: 5; flex: 1 1 0; max-width: none; min-width: 0; margin: 0; }
-/* No Enter, Tab or Esc keys to point at: buttons instead. */
-html.phone .wl-quick-hint { display: none; }
-html.phone .wl-quick-actions { display: flex; }
-html.phone .wl-quick-actions .btn { height: 36px; }
-html.phone .wl-new-more { display: none; }
-html.phone .wl-new > .btn:first-child { border-radius: var(--radius-md); }
-html.phone .wl-new .btn { height: 36px; }
-html.phone .wl-scroll { padding: 12px 12px calc(56px + var(--safe-bottom)); -webkit-overflow-scrolling: touch; }
+/* ---- no sidebar: the tab bar (main.ts, neon.css) takes its place */
+html.phone .wl-side { display: none; }
 
 /* ---- touch sizes */
 html.phone .icon-btn { min-width: 38px; min-height: 38px; }
@@ -147,10 +115,3 @@ html.phone .wl-calc-key { height: 44px; font-size: 17px; }
 
 /* Bills: a long name pushes the Subscription badge onto its own line instead of clipping it. */
 html.phone .wl-bill-name { flex-wrap: wrap; row-gap: 2px; white-space: normal; }
-
-/* ---- the drawer's foot: the app's version and Check for Updates (Updater.kt) */
-html.phone .phone-updates {
-  display: flex; align-items: center; gap: 8px; margin: 12px 8px 0; padding: 10px 12px; border: 0; border-radius: var(--radius-md);
-  background: rgba(var(--fg), 0.05); color: var(--muted); font: inherit; font-size: var(--text-sm); text-align: left;
-}
-html.phone .phone-updates-check { margin-left: auto; color: var(--accent); font-weight: 600; }

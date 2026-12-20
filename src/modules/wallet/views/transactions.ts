@@ -5,7 +5,7 @@ import { confirmDialog } from "../../time/dialog";
 import { DateTimeField, popover } from "../../time/pickers";
 import { errorText, walletApi, type Filter, type Tx, type TxKind } from "../api";
 import { accountOf, categoryName, categoryOf, fmt, type Ctx } from "../ctx";
-import { addMonths, dateKey, monthEnd, monthStart, parseDate, plain, shortDate, thisMonth, todayKey } from "../format";
+import { addMonths, dateKey, dayLabel, monthEnd, monthStart, parseDate, plain, shortDate, thisMonth, todayKey } from "../format";
 import { categoryGlyph, chip } from "../sheets";
 import { dropTarget } from "../drops";
 import { attachReceipts, pickReceipts } from "../receipts";
@@ -24,6 +24,9 @@ const PERIODS: [Period, string][] = [["month", "This month"], ["last-month", "La
  * it. Filters for the span, account, category and kind, and a search; click to select (Ctrl and Shift for more), and the
  * selection's sum shows at the bottom. Double-click or Enter edits; right-click for more.
  */
+/** The phone groups the list by day, each day with its total, instead of a statement's columns. */
+const PHONE = document.documentElement.classList.contains("phone");
+
 export function transactionsView(ctx: Ctx) {
   let period: Period = "month";
   let accountId: string | null = null;
@@ -147,7 +150,7 @@ export function transactionsView(ctx: Ctx) {
   }
 
   function balanceCell(minor: number | null | undefined): HTMLElement {
-    return h("span", { class: `wl-st-bal${minor != null && minor < 0 ? " negative" : ""}` }, minor == null ? "" : fmt(ctx, minor, balanceCurrency()));
+    return h("span", { class: `wl-st-bal${minor != null && minor < 0 ? " negative" : ""}` }, minor == null ? "" : fmt(ctx, minor, balanceCurrency(), { hidden: accountId ? ctx.hidden() : ctx.totalHidden() }));
   }
 
   function row(t: Tx): HTMLElement {
@@ -204,14 +207,41 @@ export function transactionsView(ctx: Ctx) {
       const head = h("div", { class: "wl-tx wl-st-head", "aria-hidden": "true" },
         h("span", { class: "wl-st-date" }, "Date"), h("span"), h("span", null, "Description"), h("span"), h("span"),
         h("span", { class: "wl-st-money" }, "Money out"), h("span", { class: "wl-st-money" }, "Money in"), h("span", { class: "wl-st-bal" }, "Balance"));
-      const rows = [head, edge("Closing balance", end ?? todayKey(), balances.closing), ...txs.map(row)];
-      // The opening balance closes the statement once its oldest row is in.
-      if (items.length >= total) rows.push(edge("Opening balance", start, balances.opening));
-      list.replaceChildren(...rows);
+      if (PHONE) {
+        list.replaceChildren(...byDay(txs));
+      } else {
+        const rows = [head, edge("Closing balance", end ?? todayKey(), balances.closing), ...txs.map(row)];
+        // The opening balance closes the statement once its oldest row is in.
+        if (items.length >= total) rows.push(edge("Opening balance", start, balances.opening));
+        list.replaceChildren(...rows);
+      }
     }
     moreRow.hidden = items.length >= total;
     more.textContent = `Load more (${total - items.length} more)`;
     drawSelection();
+  }
+
+  /** The phone's list: a heading for each day ("Today · Sun 20 Dec") with what the day came to. */
+  function byDay(txs: Tx[]): HTMLElement[] {
+    const out: HTMLElement[] = [];
+    let i = 0;
+    while (i < txs.length) {
+      const date = txs[i].date;
+      const day: Tx[] = [];
+      while (i < txs.length && txs[i].date === date) day.push(txs[i++]);
+      // Transfers only move money between your own accounts; the day's total leaves them out,
+      // unless the list is one account's, where they are money in and out like any other.
+      const net = day.filter((t) => accountId || t.kind !== "transfer").reduce((sum, t) => sum + (accountId ? t.amountMinor : t.baseMinor), 0);
+      const label = dayLabel(date);
+      const when = label === "Today" || label === "Yesterday"
+        ? `${label} · ${parseDate(date).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })}`
+        : parseDate(date).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: parseDate(date).getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
+      out.push(h("div", { class: "wl-day-head", role: "presentation" },
+        h("span", null, when),
+        net ? h("span", { class: `wl-day-net ${net > 0 ? "in" : "out"}` }, fmt(ctx, net, accountId ? balanceCurrency() : undefined, { signed: true })) : null),
+      h("div", { class: "wl-day-rows", role: "group", "aria-label": when }, ...day.map(row)));
+    }
+    return out;
   }
 
   /** The statement's first and last line: a balance on a date. */
@@ -360,6 +390,8 @@ export function transactionsView(ctx: Ctx) {
     el,
     usesMonth: false,
     load: () => load(),
+    /** The one account shown, if the list is filtered to one. */
+    account: () => accountId,
     /** Starts filtered (an account from the sidebar, a category from a chart). */
     setFilter(f: Filter) {
       accountId = f.accountId ?? null;

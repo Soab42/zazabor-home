@@ -1,15 +1,19 @@
 /* ---- design tokens ------------------------------------------------------------------------
-   Surfaces are frosted glass over a softly lit backdrop, in the manner of a macOS app. Lines,
+   Taka Note (2026-12-20, PRODUCT.md), the computer's look: a Bangladeshi banknote. Note green,
+   brass and plum on banknote paper by day; on a deep note-green ground at night. (The phone's
+   Wallet app is Rickshaw Neon, in src/mobile/neon.css.) Surfaces are frosted glass over that
+  ground. Lines,
    fills and hovers are translucent tints of the foreground (--fg), so they suit any background
    tone. Appearance → Theme switches to the light palette; background tones override
    --bg, --bg-raised and --glass-rgb inline. See docs/DESIGN.md for the token reference. */
 
 :root {
-  --accent: #eaa53f;
-  --accent-hover: #f3b75c;
-  --accent-ink: #1c1406;
-  --accent-soft: rgba(234, 165, 63, 0.16);
-  --focus: rgba(234, 165, 63, 0.55);
+  /* Plum: light at night (with dark ink on it), deep by day. A custom accent is set inline. */
+  --accent: #c3a3dc;
+  --accent-hover: #d3b9e7;
+  --accent-ink: #1f1029;
+  --accent-soft: rgba(195, 163, 220, 0.16);
+  --focus: rgba(195, 163, 220, 0.55);
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Cantarell", "Fira Sans", "Noto Sans", "Segoe UI", system-ui, sans-serif;
   --font-display: "Cormorant Garamond", "Playfair Display", "Noto Serif Display", "Noto Serif", "DejaVu Serif", Georgia, serif;
   --mono: ui-monospace, "SF Mono", "JetBrains Mono", "Fira Mono", "DejaVu Sans Mono", monospace;
@@ -58,13 +62,22 @@
 :root, .slideshow, .lock-screen {
   color-scheme: dark;
   --fg: 255, 255, 255;
-  --bg: #0f1013;
-  --bg-raised: #1a1c20;
-  --glass-rgb: 28, 30, 35;
+  --bg: #0b1712;
+  --bg-raised: #12221b;
+  --glass-rgb: 18, 34, 27;
   --stage: #0c0c0e;
-  --glow-1: color-mix(in srgb, var(--accent) 20%, transparent);
-  --glow-2: rgba(70, 100, 190, 0.2);
-  --glow-3: rgba(150, 80, 190, 0.13);
+  /* The note's own inks, for any module that wants them. */
+  --note-green: #123b2c;
+  --note-green-ink: #e7f1e3;
+  --note-brass: #e3b964;
+  --note-plum: #c3a3dc;
+  --note-blue: #8cc2ea;
+  --note-rose: #e58aa8;
+  --note-in: #7fd39d;
+  --note-red: #f2867c;
+  --glow-1: rgba(40, 110, 78, 0.3);
+  --glow-2: rgba(227, 185, 100, 0.1);
+  --glow-3: rgba(150, 110, 190, 0.12);
   --text: #f5f5f7;
   --text-2: #d1d1d6;
   --muted: #9a9aa1;
@@ -91,20 +104,32 @@
 :root[data-theme="light"] {
   color-scheme: light;
   --fg: 0, 0, 0;
-  --bg: #eef0f4;
-  --bg-raised: #e5e8ee;
-  --glass-rgb: 252, 252, 254;
+  --bg: #edf2ec;
+  --bg-raised: #e1e9e0;
+  --glass-rgb: 249, 251, 248;
   --stage: #f4f5f8;
-  --glow-1: color-mix(in srgb, var(--accent) 22%, transparent);
-  --glow-2: rgba(90, 130, 235, 0.2);
-  --glow-3: rgba(190, 120, 235, 0.14);
+  --note-green: #0f3527;
+  --note-green-ink: #e7f1e3;
+  --note-brass: #a87422;
+  --note-plum: #5b3a6e;
+  --note-blue: #1f5f8b;
+  --note-rose: #a2385c;
+  --note-in: #1e7a4a;
+  --note-red: #b3261e;
+  --glow-1: rgba(60, 140, 90, 0.14);
+  --glow-2: rgba(200, 160, 80, 0.12);
+  --glow-3: rgba(120, 80, 150, 0.08);
   --text: #1d1d1f;
   --text-2: #3a3a3c;
   --muted: #5f5f66;
   --faint: #86868d;
   --danger: #d1372a;
-  --accent-soft: rgba(234, 165, 63, 0.22);
-  --focus: rgba(214, 140, 30, 0.6);
+  /* The default plum, deep so text in it reads on paper (a custom accent is set inline). */
+  --accent: #5b3a6e;
+  --accent-hover: #6e4a83;
+  --accent-ink: #ffffff;
+  --accent-soft: rgba(91, 58, 110, 0.12);
+  --focus: rgba(91, 58, 110, 0.45);
   --glass-alpha: 0.64;
   --glass-strong-alpha: 0.84;
   --sheen-top: rgba(255, 255, 255, 0.6);
@@ -981,7 +1006,7 @@ body.app-locked #app { visibility: hidden; }
 }
 .ap-swatch:hover, .ap-color:hover { transform: scale(1.1); }
 .ap-swatch.active, .ap-color.active { box-shadow: 0 0 0 2px var(--glass-strong), 0 0 0 4px var(--text); }
-.ap-color { background: conic-gradient(#e8664a, #eaa53f, #4cbb7f, #3fb8c9, #5b8def, #a77bf3, #e85d8f, #e8664a); }
+.ap-color { background: conic-gradient(#ff2d8a, #eaa53f, #ffd400, #4cbb7f, #00d0c0, #5b8def, #a98bff, #ff2d8a); }
 .ap-color::-webkit-color-swatch-wrapper { padding: 0; }
 .ap-color::-webkit-color-swatch { border: 0; border-radius: 50%; opacity: 0; }
 .ap-color.active::-webkit-color-swatch { opacity: 1; }

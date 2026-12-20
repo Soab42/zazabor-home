@@ -31,7 +31,11 @@ function numbers(r: Pick<PlanRow, "no" | "count">): string {
  * statement is, then the installments still to come. Payments are transfers from the account
  * it's paid from (a loan's interest goes as spending); any of them can be changed here.
  */
+/** The phone shows the table as short rows around today instead of the full table. */
+const PHONE = document.documentElement.classList.contains("phone");
+
 export function plansView(ctx: Ctx) {
+  let showAllRows = false;
   let plans: Plan[] = [];
   let fdrs: FdrDetail[] = [];
   let selected: string | null = null;
@@ -216,13 +220,61 @@ export function plansView(ctx: Ctx) {
         tile(loan ? "Still owed" : "Value now", fmt(ctx, p.outstandingMinor, p.currency),
           loan ? (p.unpaidInterestMinor ? `and ${fmt(ctx, p.unpaidInterestMinor, p.currency)} interest unpaid` : `${fmt(ctx, p.paidMinor, p.currency)} paid so far`) : `${fmt(ctx, p.paidMinor, p.currency)} deposited`)),
       rateChangesBlock(ctx, rateOwner(p)),
-      h("div", { class: "wl-table-scroll" },
+      PHONE ? phoneTable(d) : h("div", { class: "wl-table-scroll" },
         h("table", { class: "wl-table" },
           h("thead", null, h("tr", null, ...head.map((t, i) => h("th", { class: numeric.has(i) ? "num" : "" }, t)))),
           h("tbody", null, ...rows))),
       h("p", { class: "wl-card-sub wl-plan-foot" }, loan
         ? "Each payment pays the interest due first, then what's owed. Pick a payment to change its day, amount, the installments it pays or the interest the bank charged; rows after it follow. Faded rows are projected."
         : "Pick a deposit to change it. Faded rows are projected; the interest is an estimate until maturity."));
+  }
+
+  /**
+   * The phone's table: the instalments around today (the last two paid, the next three) as short
+   * rows, number, date, amount, interest and where each stands, with a line where a rate change
+   * starts. "Show all" lists every one.
+   */
+  function phoneTable(d: PlanDetail): HTMLElement {
+    const p = d.plan;
+    const loan = p.kind === "loan";
+    const open = d.rows.findIndex((r) => r.kind !== "payment" && r.kind !== "before");
+    const at = open < 0 ? d.rows.length : open;
+    const start = showAllRows ? 0 : Math.max(0, at - 2);
+    const shown = showAllRows ? d.rows : d.rows.slice(start, at + 3);
+    const pct = (bp: number) => `${(bp / 100).toFixed(2).replace(/\.?0+$/, "")}%`;
+    const out: HTMLElement[] = [h("div", { class: "wl-pt-row wl-pt-head", "aria-hidden": "true" },
+      h("span", null, "#"), h("span", null, "Date"), h("span", { class: "num" }, loan ? "Pay" : "Deposit"), h("span", { class: "num" }, loan ? "Interest" : "Value"), h("span", { class: "wl-pt-mark" }, ""))];
+    shown.forEach((r, i) => {
+      // A change that starts between the row before this one and this one gets a line of its own.
+      const before = i > 0 ? shown[i - 1].date : start > 0 ? d.rows[start - 1].date : "";
+      for (const c of p.changes.filter((c) => c.fromDate > before && c.fromDate <= r.date)) {
+        const what = c.rateBp != null ? pct(c.rateBp) : c.paymentMinor != null ? `${fmt(ctx, c.paymentMinor, p.currency)} a month` : "new terms";
+        out.push(h("div", { class: "wl-pt-change", role: "presentation" }, h("span", null, `${shortDate(c.fromDate)} · ${what} from here`)));
+      }
+      const paid = r.kind === "payment" || r.kind === "before";
+      const next = r.no != null && r.no === p.nextNo;
+      const mark = paid ? h("span", { class: "wl-pt-chip paid" }, "Paid")
+        : r.kind === "missed" || r.kind === "due" || next
+          ? h("button", { class: `btn small${r.kind === "upcoming" ? "" : " primary"}`, type: "button", onclick: (e: Event) => (e.stopPropagation(), paymentSheet(ctx, d, null, r)) }, r.kind === "missed" ? "Pay late" : "Pay")
+          : h("span", { class: "wl-pt-chip" }, "Due");
+      const blank = r.kind === "missed";
+      const row = h("div", { class: `wl-pt-row ${r.kind}${next ? " next" : ""}`, title: r.note || "" },
+        h("span", { class: "wl-pt-no" }, numbers(r)),
+        h("span", null, shortDate(r.date)),
+        h("span", { class: "num" }, fmt(ctx, r.paymentMinor, p.currency)),
+        h("span", { class: "num wl-pt-faint" }, blank ? "—" : fmt(ctx, loan ? r.interestMinor : r.balanceMinor, p.currency)),
+        h("span", { class: "wl-pt-mark" }, mark));
+      if (r.kind === "payment") {
+        row.setAttribute("role", "button");
+        row.tabIndex = 0;
+        row.addEventListener("click", () => paymentSheet(ctx, d, r, null));
+      }
+      out.push(row);
+    });
+    const toggle = d.rows.length > shown.length || showAllRows
+      ? h("button", { class: "btn wl-pt-all", type: "button", onclick: () => ((showAllRows = !showAllRows), drawTable()) }, showAllRows ? "Show fewer" : `Show all ${d.rows.length}`)
+      : null;
+    return h("div", { class: "wl-pt" }, h("h4", null, loan ? "Instalments" : "Deposits"), h("div", { class: "wl-pt-list" }, ...out), toggle);
   }
 
   function tile(label: string, value: string, sub: string) {

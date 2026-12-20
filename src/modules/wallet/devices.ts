@@ -120,9 +120,14 @@ export function devicesRow(onError: (err: unknown) => void): { row: SettingsRow;
  * a few seconds after a change on it, and every two minutes while it's open); this side answers,
  * so the button shows when each phone last came by.
  */
-export function desktopSync(): { el: HTMLElement; stop(): void } {
+export function desktopSync(): { el: HTMLElement; panel: HTMLElement; stop(): void } {
   let info: SyncInfo | null = null;
   const button = h("button", { class: "icon-btn wl-sync", type: "button", "aria-label": "Sync with your phone", onclick: () => void openSheet() }, icon("sync", 17));
+  // The same, as the sidebar's foot: how sync stands, in words, and the button.
+  const status = h("span", { class: "wl-side-sync-line" });
+  const statusSub = h("span", { class: "wl-side-sync-sub" });
+  const panelButton = h("button", { class: "btn wl-side-sync-btn", type: "button", onclick: () => void openSheet() }, icon("sync", 15), "Sync now");
+  const panel = h("div", { class: "wl-side-sync" }, status, statusSub, panelButton);
   const phones = () => info?.peers.filter((p) => p.kind === "phone") ?? [];
 
   function draw() {
@@ -130,6 +135,10 @@ export function desktopSync(): { el: HTMLElement; stop(): void } {
     button.classList.toggle("unpaired", !list.length);
     const last = Math.max(0, ...list.map((p) => p.lastSync));
     button.title = !list.length ? "Sync with your phone: no phone paired yet" : `Sync with ${list.length === 1 ? list[0].name : `${list.length} phones`}: ${syncedText(last).toLowerCase()}`;
+    panel.classList.toggle("unpaired", !list.length);
+    status.textContent = !list.length ? "No phone paired" : last ? syncedText(last) : "Not synced yet";
+    statusSub.textContent = !list.length ? "Pair your phone to keep both the same." : `With ${list.length === 1 ? list[0].name : `${list.length} phones`}`;
+    panelButton.lastChild!.textContent = list.length ? "Sync now" : "Pair a phone";
   }
 
   async function refresh() {
@@ -187,6 +196,7 @@ export function desktopSync(): { el: HTMLElement; stop(): void } {
   const tick = window.setInterval(draw, 60_000);
   return {
     el: button,
+    panel,
     stop() {
       clearInterval(tick);
       for (const l of listening) void l.then((f) => f());

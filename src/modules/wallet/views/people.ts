@@ -7,9 +7,23 @@ import { fmt, type Ctx } from "../ctx";
 import { plain, shortDate } from "../format";
 import { chip, detailsEditor, swatches } from "../sheets";
 
-type Move = "lend" | "borrow" | "back" | "repay";
+export type Move = "lend" | "borrow" | "back" | "repay";
 
 const MOVE_LABEL: Record<Move, string> = { lend: "Lend", borrow: "Borrow", back: "Got Paid Back", repay: "Pay Back" };
+
+/** A transfer between a person and your accounts, in the transfer sheet. */
+export function personMove(ctx: Ctx, p: Account, kind: Move) {
+  const mine = ctx.state().accounts.find((a) => !a.archived && a.currency === p.currency && (a.kind === "cash" || a.kind === "mobile_wallet" || a.kind === "bank"));
+  const owed = kind === "back" ? Math.max(0, p.balanceMinor) : kind === "repay" ? Math.max(0, -p.balanceMinor) : 0;
+  const out = kind === "lend" || kind === "repay";
+  ctx.openTx(null, {
+    kind: "transfer",
+    accountId: out ? mine?.id ?? null : p.id,
+    toAccountId: out ? p.id : mine?.id ?? null,
+    amount: owed ? plain(owed, p.currency) : "",
+    note: { lend: `Lent to ${p.name}`, borrow: `Borrowed from ${p.name}`, back: `${p.name} paid back`, repay: `Paid ${p.name} back` }[kind],
+  });
+}
 
 /**
  * Money lent to and borrowed from people: one account each, whose balance is what they owe you
@@ -28,19 +42,7 @@ export function peopleView(ctx: Ctx) {
       .sort((a, b) => Math.abs(b.balanceMinor) - Math.abs(a.balanceMinor) || a.name.localeCompare(b.name));
   }
 
-  /** A transfer between them and your accounts, in the transfer sheet. */
-  function move(p: Account, kind: Move) {
-    const mine = ctx.state().accounts.find((a) => !a.archived && a.currency === p.currency && (a.kind === "cash" || a.kind === "mobile_wallet" || a.kind === "bank"));
-    const owed = kind === "back" ? Math.max(0, p.balanceMinor) : kind === "repay" ? Math.max(0, -p.balanceMinor) : 0;
-    const out = kind === "lend" || kind === "repay";
-    ctx.openTx(null, {
-      kind: "transfer",
-      accountId: out ? mine?.id ?? null : p.id,
-      toAccountId: out ? p.id : mine?.id ?? null,
-      amount: owed ? plain(owed, p.currency) : "",
-      note: { lend: `Lent to ${p.name}`, borrow: `Borrowed from ${p.name}`, back: `${p.name} paid back`, repay: `Paid ${p.name} back` }[kind],
-    });
-  }
+  const move = (p: Account, kind: Move) => personMove(ctx, p, kind);
 
   function row(p: Account): HTMLElement {
     const owes = p.balanceMinor > 0;

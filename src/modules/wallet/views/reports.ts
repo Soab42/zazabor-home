@@ -5,13 +5,15 @@ import { addMonths, compact, monthEnd, monthLabel, monthStart, shortMonth, thisM
 import { chartCard, columns, hbars, line } from "../charts";
 import { categoryGlyph } from "../sheets";
 
-type Span = "3" | "6" | "12" | "year" | "last-year";
-const SPANS: [Span, string][] = [["3", "Last 3 months"], ["6", "Last 6 months"], ["12", "Last 12 months"], ["year", "This year"], ["last-year", "Last year"]];
+type Span = "month" | "last-month" | "3" | "6" | "12" | "year" | "last-year";
+const SPANS: [Span, string][] = [["month", "This month"], ["last-month", "Last month"], ["3", "Last 3 months"], ["6", "Last 6 months"], ["12", "Last 12 months"], ["year", "This year"], ["last-year", "Last year"]];
 
 /** The months a span covers, oldest first. */
 function spanMonths(span: Span): string[] {
   const now = thisMonth();
   const year = Number(now.slice(0, 4));
+  if (span === "month") return [now];
+  if (span === "last-month") return [addMonths(now, -1)];
   const [first, last] = span === "year" ? [`${year}-01`, now] : span === "last-year" ? [`${year - 1}-01`, `${year - 1}-12`] : [addMonths(now, -(Number(span) - 1)), now];
   const out: string[] = [];
   for (let m = first; m <= last; m = addMonths(m, 1)) out.push(m);
@@ -26,6 +28,8 @@ function spanMonths(span: Span): string[] {
 export function reportsView(ctx: Ctx) {
   let span: Span = "12";
   let months: MonthTotals[] = [];
+  /** What the two charts show: the span, or for one month that month and the five before it. */
+  let trend: MonthTotals[] = [];
   let spend: CategorySpend[] = [];
   const spanButtons = SPANS.map(([id, label]) => h("button", { type: "button", onclick: () => ((span = id), void load()) }, label));
   const filters = h("div", { class: "wl-filters" }, h("div", { class: "segmented" }, ...spanButtons));
@@ -36,10 +40,13 @@ export function reportsView(ctx: Ctx) {
     const list = spanMonths(span);
     body.classList.add("refreshing");
     try {
-      [months, spend] = await Promise.all([
-        walletApi.months(list[list.length - 1], list.length),
-        walletApi.byCategory(monthStart(list[0]), monthEnd(list[list.length - 1])),
+      const last = list[list.length - 1];
+      [trend, spend] = await Promise.all([
+        walletApi.months(last, Math.max(list.length, 6)),
+        walletApi.byCategory(monthStart(list[0]), monthEnd(last)),
       ]);
+      months = trend.filter((m) => m.month >= list[0] && m.month <= last);
+      if (list.length > 1) trend = months;
     } catch (err) {
       ctx.toast(errorText(err));
     }
@@ -55,11 +62,14 @@ export function reportsView(ctx: Ctx) {
     const label = SPANS.find(([id]) => id === span)?.[1] ?? "";
     const income = months.reduce((s, m) => s + m.incomeMinor, 0);
     const spending = months.reduce((s, m) => s + m.spendingMinor, 0);
-    const avg = months.length ? Math.round(spending / months.length) : 0;
+    // One month: spending a day so far (this month) or over the whole month (last month).
+    const single = span === "month" || span === "last-month";
+    const days = span === "month" ? new Date().getDate() : new Date(new Date().getFullYear(), new Date().getMonth(), 0).getDate();
+    const avg = single ? Math.round(spending / days) : months.length ? Math.round(spending / months.length) : 0;
     const tile = (name: string, value: string) => h("section", { class: "wl-card wl-tile" }, h("span", { class: "wl-stat-label" }, name), h("strong", { class: "wl-stat-value" }, value));
     const tiles = h("div", { class: "wl-tiles wl-tiles-4" },
       tile("Income", money(income)), tile("Spending", money(spending)),
-      tile("Kept", fmt(ctx, income - spending, undefined, { signed: true })), tile("Spending a month", money(avg)));
+      tile("Kept", fmt(ctx, income - spending, undefined, { signed: true })), tile(single ? "Spending a day" : "Spending a month", money(avg)));
 
     const first = months[0]?.month ?? thisMonth();
     const last = months[months.length - 1]?.month ?? thisMonth();
@@ -78,19 +88,19 @@ export function reportsView(ctx: Ctx) {
       ]),
     });
 
-    const labels = months.map((m) => shortMonth(m.month));
-    const titles = months.map((m) => monthLabel(m.month));
-    const flows = chartCard("Income and spending", "Each month", columns(labels, titles, [
-      { name: "Income", color: "var(--viz-1)", values: months.map((m) => m.incomeMinor) },
-      { name: "Spending", color: "var(--viz-2)", values: months.map((m) => m.spendingMinor) },
+    const labels = trend.map((m) => shortMonth(m.month));
+    const titles = trend.map((m) => monthLabel(m.month));
+    const flows = chartCard("Income and spending", single ? `${monthLabel(last)} and the five months before` : "Each month", columns(labels, titles, [
+      { name: "Income", color: "var(--viz-1)", values: trend.map((m) => m.incomeMinor) },
+      { name: "Spending", color: "var(--viz-2)", values: trend.map((m) => m.spendingMinor) },
     ], money, axis), {
       head: ["Month", "Income", "Spending", "Kept"],
-      rows: months.map((m) => [monthLabel(m.month), money(m.incomeMinor), money(m.spendingMinor), fmt(ctx, m.incomeMinor - m.spendingMinor, undefined, { signed: true })]),
+      rows: trend.map((m) => [monthLabel(m.month), money(m.incomeMinor), money(m.spendingMinor), fmt(ctx, m.incomeMinor - m.spendingMinor, undefined, { signed: true })]),
     });
 
-    const worth = chartCard("Net worth", "At the end of each month, in all accounts", line(labels, titles, months.map((m) => m.netWorthMinor), "Net worth", money, axis), {
+    const worth = chartCard("Net worth", "At the end of each month, in all accounts", line(labels, titles, trend.map((m) => m.netWorthMinor), "Net worth", money, axis), {
       head: ["Month", "Net worth"],
-      rows: months.map((m) => [monthLabel(m.month), money(m.netWorthMinor)]),
+      rows: trend.map((m) => [monthLabel(m.month), money(m.netWorthMinor)]),
     });
     body.replaceChildren(tiles, h("div", { class: "wl-report-grid" }, byCat, h("div", { class: "wl-report-stack" }, flows, worth)));
   }

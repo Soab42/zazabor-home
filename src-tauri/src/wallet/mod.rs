@@ -927,6 +927,69 @@ pub fn wallet_sync_forget(id: String) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// A made-up ledger for looking at the pages in a test copy of the app:
+    /// `ZAZABOR_DEMO_WALLET=<dir> cargo test --lib demo_wallet -- --ignored` writes `<dir>/wallet.db`.
+    /// Dates count back from today so Home always has a this month.
+    #[test]
+    #[ignore]
+    fn demo_wallet() {
+        let Ok(dir) = std::env::var("ZAZABOR_DEMO_WALLET") else { return };
+        let dir = PathBuf::from(dir);
+        let _ = std::fs::remove_file(dir.join("wallet.db"));
+        let mut conn = open(&dir).unwrap();
+        let today = today();
+        let day = |back: i64| {
+            let n = dates::days_from_civil(today[..4].parse().unwrap(), today[5..7].parse().unwrap(), today[8..].parse().unwrap());
+            let (y, m, d) = civil_from_days(n - back);
+            format!("{y:04}-{m:02}-{d:02}")
+        };
+        let acc = |conn: &Connection, name: &str, kind: &str, opening: &str, color: &str| {
+            db::save_account(conn, db::AccountInput { id: None, name: name.into(), kind: kind.into(), currency: "BDT".into(), opening: opening.into(), color: color.into(), rate: None, in_total: None, credit_limit: None, statement_day: None, due_day: None, details: None }, 1).unwrap().id
+        };
+        let cat = |conn: &Connection, name: &str| db::categories(conn).unwrap().into_iter().find(|c| c.name == name).map(|c| c.id);
+        let cash = db::accounts(&conn).unwrap()[0].id.clone();
+        let city = acc(&conn, "City Bank", "bank", "1,85,400", "blue");
+        let brac = acc(&conn, "BRAC Bank", "bank", "62,300", "teal");
+        let bkash = acc(&conn, "bKash", "mobile_wallet", "8,450", "pink");
+        let nagad = acc(&conn, "Nagad", "mobile_wallet", "1,200", "orange");
+        let rafiq = acc(&conn, "Rafiq", "person", "12,000", "green");
+        let nila = acc(&conn, "Nila", "person", "-3,500", "purple");
+        let _ = (rafiq, nila);
+        let spends: &[(&str, &str, i64, &str, &str)] = &[
+            ("bkash", "250", 0, "Eating out", "Lunch"), ("cash", "80", 0, "Rickshaw and CNG", ""), ("city", "3,420", 1, "Groceries", "Shwapno"),
+            ("bkash", "1,050", 2, "Mobile and internet", "Grameenphone"), ("cash", "650", 3, "Eating out", "Kacchi Bhai"), ("city", "18,000", 5, "Rent", "Landlord"),
+            ("brac", "2,300", 6, "Electricity", "DESCO"), ("bkash", "420", 8, "Ride share", "Pathao"), ("cash", "1,900", 9, "Groceries", "Bazar"),
+            ("city", "5,600", 12, "Shopping", "Aarong"), ("bkash", "300", 14, "Eating out", "Tea and snacks"), ("cash", "120", 15, "Rickshaw and CNG", ""),
+            ("city", "17,500", 35, "Rent", "Landlord"), ("city", "4,100", 38, "Groceries", "Shwapno"), ("bkash", "900", 41, "Eating out", "Dinner"),
+        ];
+        let ids = |k: &str| match k { "bkash" => bkash.clone(), "city" => city.clone(), "brac" => brac.clone(), _ => cash.clone() };
+        for (k, amount, back, category, payee) in spends {
+            db::save_tx(&conn, db::TxInput { id: None, kind: "expense".into(), account_id: ids(k), amount: (*amount).into(), date: day(*back), category_id: cat(&conn, category), payee: (*payee).into(), note: "".into() }, 2).unwrap();
+        }
+        for back in [1, 32] {
+            db::save_tx(&conn, db::TxInput { id: None, kind: "income".into(), account_id: city.clone(), amount: "95,000".into(), date: day(back), category_id: cat(&conn, "Salary"), payee: "Office".into(), note: "".into() }, 2).unwrap();
+        }
+        db::save_transfer(&mut conn, db::TransferInput { transfer_id: None, from: city.clone(), to: bkash.clone(), amount: "5,000".into(), received: None, fee: None, date: day(4), note: "".into() }, 3).unwrap();
+        let _ = nagad;
+        let month = &today[..7];
+        for (c, amount) in [("Eating out", "4,000"), ("Groceries", "8,000"), ("Shopping", "5,000")] {
+            if let Some(id) = cat(&conn, c) { db::set_budget(&conn, month, &id, amount).unwrap(); }
+        }
+        let plan = |kind: &str, name: &str, amount: &str, rate: &str, months: i64, start: &str, paid: i64| plans::PlanInput {
+            id: None, kind: kind.into(), name: name.into(), color: if kind == "loan" { "red" } else { "teal" }.into(), amount: amount.into(), rate: rate.into(), months, start_date: start.into(), method: "reducing".into(),
+            payment: None, maturity: None, paid_before: paid, pay_from: city.clone(), auto_post: false, disburse_to: None, disburse_date: None, in_total: None, details: None,
+        };
+        let start = format!("{}-{}", &day(250)[..7], &day(0)[8..]);
+        let loan = plans::save(&mut conn, plan("loan", "Car loan", "5,00,000", "12", 36, &start, 6), &today, 4).unwrap();
+        plans::save_change(&mut conn, &rates::RateChangeInput { id: None, plan_id: Some(loan.plan.id.clone()), fdr_id: None, from_date: day(20), rate: "11.5".into(), payment: "".into(), note: "".into() }, &today, 5).unwrap();
+        plans::save(&mut conn, plan("dps", "City DPS", "5,000", "9", 60, &start, 7), &today, 4).unwrap();
+        let bill = bills::BillInput {
+            id: None, kind: "expense".into(), account_id: bkash.clone(), to_account_id: None, amount_mode: None, amount: "1,200".into(), category_id: cat(&conn, "Mobile and internet"),
+            payee: "Link3".into(), note: "".into(), freq: "monthly".into(), every: 1, day: None, start_date: day(-3), end_date: None, auto_post: false, subscription: false, remind_days: 3,
+        };
+        bills::save(&conn, bill, &today, 6).unwrap();
+    }
+
     #[test]
     fn dates_without_local_time() {
         assert_eq!(civil_from_days(0), (1970, 1, 1));

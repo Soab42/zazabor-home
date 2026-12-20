@@ -1,12 +1,15 @@
 import { h } from "../../../ui/dom";
 import { icon } from "../../../ui/icons";
-import { openMenu } from "../../../ui/menu";
+import { openMenu, type MenuItem } from "../../../ui/menu";
 import { confirmDialog } from "../../time/dialog";
 import { errorText, walletApi, type Account, type Backup, type CardStatus } from "../api";
 import { billSheet } from "./bills";
 import { ACCOUNT_KIND_ICON, ACCOUNT_KIND_LABEL, fmt, type Ctx } from "../ctx";
 import { plain, shortDate, todayKey } from "../format";
 import { accountSheet, detailsLine } from "../sheets";
+
+/** The phone lists the accounts in groups, one row each, instead of a card each. */
+const PHONE = document.documentElement.classList.contains("phone");
 
 /**
  * One card per account: its balance (and what it's worth in taka when it's in another currency),
@@ -45,18 +48,7 @@ export function accountsView(ctx: Ctx) {
     more.addEventListener("click", (e) => {
       e.stopPropagation();
       const r = more.getBoundingClientRect();
-      openMenu(r.left, r.bottom + 4, [
-        plan ? { label: "Show its table", icon: "table", action: () => ctx.go("plans", { accountId: a.id }) } : { label: "Edit…", icon: "pencil", action: () => accountSheet(ctx, a) },
-        ...(plan ? [{ label: "Show its transactions", icon: "list" as const, action: () => ctx.go("transactions", { accountId: a.id }) }] : []),
-        { label: "Add a transaction", icon: "plus", action: () => ctx.openTx(null, { accountId: a.id }) },
-        ...(a.kind === "card" ? [
-          { label: "Pay the bill…", icon: "check" as const, action: () => payCard(a) },
-          { label: "Pay it by itself each month…", icon: "repeat" as const, disabled: !a.statementDay, action: () => autoPay(a) },
-        ] : []),
-        { label: "Move money from here…", icon: "transfer", action: () => ctx.openTx(null, { kind: "transfer", accountId: a.id }) },
-        "separator",
-        { label: a.archived ? "Unarchive" : "Archive", icon: "archive", action: () => void walletApi.archiveAccount(a.id, !a.archived).then(() => ctx.changed(), (err) => ctx.toast(errorText(err))) },
-      ]);
+      openMenu(r.left, r.bottom + 4, menuItems(a));
     });
     c.addEventListener("keydown", (e) => {
       if ((e.key === "Enter" || e.key === " ") && e.target === c) {
@@ -70,6 +62,88 @@ export function accountsView(ctx: Ctx) {
     });
     c.append(more);
     return c;
+  }
+
+  /** What can be done with an account: its More menu. */
+  function menuItems(a: Account): MenuItem[] {
+    const plan = a.kind === "dps" || a.kind === "loan" || a.kind === "fdr";
+    return [
+        plan ? { label: "Show its table", icon: "table", action: () => ctx.go("plans", { accountId: a.id }) } : { label: "Edit…", icon: "pencil", action: () => accountSheet(ctx, a) },
+        ...(plan ? [{ label: "Show its transactions", icon: "list" as const, action: () => ctx.go("transactions", { accountId: a.id }) }] : []),
+        { label: "Add a transaction", icon: "plus", action: () => ctx.openTx(null, { accountId: a.id }) },
+        ...(a.kind === "card" ? [
+          { label: "Pay the bill…", icon: "check" as const, action: () => payCard(a) },
+          { label: "Pay it by itself each month…", icon: "repeat" as const, disabled: !a.statementDay, action: () => autoPay(a) },
+        ] : []),
+        { label: "Move money from here…", icon: "transfer", action: () => ctx.openTx(null, { kind: "transfer", accountId: a.id }) },
+        "separator",
+        { label: a.archived ? "Unarchive" : "Archive", icon: "archive", action: () => void walletApi.archiveAccount(a.id, !a.archived).then(() => ctx.changed(), (err) => ctx.toast(errorText(err))) },
+    ];
+  }
+
+  // ---- the phone: one list, grouped by kind
+
+  /** The short name tag at the start of a phone row: "CASH", "DPS", "CITY", "BKASH". */
+  function tagText(a: Account): string {
+    const fixed: Record<string, string> = { cash: "Cash", card: "Card", dps: "DPS", fdr: "FDR", loan: "Loan" };
+    if (fixed[a.kind]) return fixed[a.kind];
+    const word = a.name.trim().split(/\s+/)[0] ?? "";
+    return word.length > 6 ? word.slice(0, 5) : word || "—";
+  }
+
+  /** The phone row's second line: what's owed or due, the currency rate, or its details. */
+  function phoneSub(a: Account): { text: string; tone: string } {
+    const notInTotal = a.inTotal ? "" : " · not in total";
+    if (a.kind === "loan") return { text: `Still owed${notInTotal}`, tone: "" };
+    if (a.kind === "person") return { text: a.balanceMinor > 0 ? "Owes you" : a.balanceMinor < 0 ? "You owe" : "Settled", tone: "" };
+    if (a.kind === "card") {
+      const c = cards.find((x) => x.accountId === a.id);
+      if (c && c.dueMinor > 0) {
+        const late = c.dueDate != null && c.dueDate < todayKey();
+        return { text: `${fmt(ctx, c.dueMinor, a.currency)} due${c.dueDate ? ` ${late ? "since" : "by"} ${shortDate(c.dueDate)}` : ""}`, tone: late ? "late" : "due" };
+      }
+    }
+    if (a.currency !== ctx.state().base) return { text: a.balanceBaseMinor != null ? `≈ ${fmt(ctx, a.balanceBaseMinor)}${notInTotal}` : `No rate yet${notInTotal}`, tone: "" };
+    const details = detailsLine(a);
+    return { text: [details, notInTotal.slice(3)].filter(Boolean).join(" · "), tone: "" };
+  }
+
+  function phoneRow(a: Account): HTMLElement {
+    const plan = a.kind === "dps" || a.kind === "loan" || a.kind === "fdr";
+    const sub = phoneSub(a);
+    const amount = a.kind === "loan" || a.kind === "person" ? Math.abs(a.balanceMinor) : a.balanceMinor;
+    const tone = a.kind === "loan" ? "owed" : a.kind === "person" ? (a.balanceMinor > 0 ? "in" : "owed") : a.balanceMinor < 0 ? "negative" : "";
+    const more = h("button", { class: "icon-btn small", type: "button", title: "More", "aria-label": `More for ${a.name}` }, icon("more", 16));
+    more.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const r = more.getBoundingClientRect();
+      openMenu(r.left, r.bottom + 4, menuItems(a));
+    });
+    const row = h("div", { class: `wl-neon-acc wl-c-${a.color}`, role: "button", tabindex: 0, "aria-label": plan ? `${a.name}: show its table` : `${a.name}: show its transactions`, onclick: () => plan ? ctx.go("plans", { accountId: a.id }) : ctx.go("transactions", { accountId: a.id }) },
+      h("span", { class: "wl-neon-tag" }, tagText(a)),
+      h("span", { class: "wl-neon-acc-text" }, h("strong", null, a.name), sub.text ? h("span", { class: `wl-card-sub ${sub.tone}` }, sub.text) : null),
+      h("strong", { class: `wl-neon-acc-amount ${tone}` }, fmt(ctx, amount, a.currency)),
+      more);
+    row.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      openMenu(e.clientX, e.clientY, menuItems(a));
+    });
+    return row;
+  }
+
+  const GROUPS: [string, Account["kind"][]][] = [
+    ["Cash & bank", ["cash", "bank", "savings"]],
+    ["Mobile wallets", ["mobile_wallet"]],
+    ["Cards", ["card"]],
+    ["Savings & plans", ["dps", "fdr", "loan"]],
+    ["People", ["person"]],
+  ];
+
+  function phoneGroups(accounts: Account[]): HTMLElement[] {
+    return GROUPS.flatMap(([label, kinds]) => {
+      const rows = accounts.filter((a) => kinds.includes(a.kind));
+      return rows.length ? [h("section", { class: "wl-neon-group" }, h("h3", null, label), h("div", { class: "wl-card wl-neon-list" }, ...rows.map(phoneRow)))] : [];
+    });
   }
 
   /** A card's limit, its statement and when it's due, with Pay Bill. */
@@ -168,14 +242,15 @@ export function accountsView(ctx: Ctx) {
     const live = s.accounts.filter((a) => !a.archived);
     const gone = s.accounts.filter((a) => a.archived);
     const sum = live.filter((a) => a.inTotal).reduce((t, a) => t + (a.balanceBaseMinor ?? 0), 0);
-    total.replaceChildren(h("span", { class: "wl-stat-label" }, "Total balance"), h("strong", { class: "wl-hero" }, fmt(ctx, sum)),
+    total.replaceChildren(h("span", { class: "wl-stat-label" }, "Total balance"), h("strong", { class: "wl-hero" }, fmt(ctx, sum, undefined, { hidden: ctx.totalHidden() })),
       h("span", { class: "wl-accounts-count" }, `${live.length} account${live.length === 1 ? "" : "s"}`));
-    grid.replaceChildren(...live.map(card), addCard());
+    grid.classList.toggle("wl-neon-groups", PHONE);
+    grid.replaceChildren(...(PHONE ? [...phoneGroups(live), addCard()] : [...live.map(card), addCard()]));
     archived.hidden = !gone.length;
     archived.replaceChildren(
       h("button", { class: "text-btn wl-archived-toggle", type: "button", onclick: () => ((showArchived = !showArchived), draw()) },
         icon(showArchived ? "chevronDown" : "chevronRight", 13), `Archived (${gone.length})`),
-      ...(showArchived ? [h("div", { class: "wl-account-grid" }, ...gone.map(card))] : []));
+      ...(showArchived ? [PHONE ? h("div", { class: "wl-card wl-neon-list" }, ...gone.map(phoneRow)) : h("div", { class: "wl-account-grid" }, ...gone.map(card))] : []));
     drawBackups();
   }
 

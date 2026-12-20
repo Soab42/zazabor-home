@@ -39,6 +39,9 @@ export function quickAdd(ctx: Ctx) {
     try {
       const g = await walletApi.parse(text, todayKey());
       if (mine !== ticket) return;
+      // Typed on an account's page without naming one: it goes to that account, not the last used.
+      const focus = ctx.focusAccount();
+      if (focus && !g.accountNamed) g.accountId = focus;
       guess = g;
       draw();
     } catch (err) {

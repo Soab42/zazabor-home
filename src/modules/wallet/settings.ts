@@ -32,6 +32,13 @@ export function walletCategory(host: { readonly config: Config; configChanged():
     el: h("label", { class: "sf-row sf-toggle" }, h("div", { class: "st-text" }, h("span", { class: "sf-label" }, "Hide amounts"),
       h("p", { class: "sf-hint" }, "Every amount shows as ৳••• (for sharing your screen). Ctrl+H in Wallet turns it on and off.")), hide),
   };
+  const hideTotal = h("input", { type: "checkbox", class: "switch", role: "switch" });
+  hideTotal.addEventListener("change", () => ((host.config.wallet.hideTotal = hideTotal.checked), host.configChanged()));
+  const hideTotalRow: SettingsRow = {
+    label: "Hide the total",
+    el: h("label", { class: "sf-row sf-toggle" }, h("div", { class: "st-text" }, h("span", { class: "sf-label" }, "Hide the total"),
+      h("p", { class: "sf-hint" }, "Only the total of all your accounts shows as ৳•••; each account's own amount still shows.")), hideTotal),
+  };
   const auto = h("input", { type: "checkbox", class: "switch", role: "switch" });
   auto.addEventListener("change", () => ((host.config.wallet.autoImportStatements = auto.checked), host.configChanged()));
   const autoRow: SettingsRow = {
@@ -108,7 +115,7 @@ export function walletCategory(host: { readonly config: Config; configChanged():
   return {
     id: "wallet", title: "Wallet", icon: "wallet", section: "Modules",
     groups: [
-      { title: "Display", rows: [hideRow, baseRow] },
+      { title: "Display", rows: [hideRow, hideTotalRow, baseRow] },
       { title: "Statements", rows: [autoRow] },
       { title: "Earnings", rows: [ratesRow] },
       { title: "Devices", rows: [devices.row] },
@@ -118,6 +125,7 @@ export function walletCategory(host: { readonly config: Config; configChanged():
     ],
     refresh: () => {
       hide.checked = host.config.wallet.hideAmounts;
+      hideTotal.checked = host.config.wallet.hideTotal;
       auto.checked = host.config.wallet.autoImportStatements;
       void load();
     },

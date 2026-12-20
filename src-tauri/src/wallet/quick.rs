@@ -17,6 +17,9 @@ pub struct Guess {
     pub amount: String,
     pub amount_minor: Option<i64>,
     pub account_id: Option<String>,
+    /// The text named the account ("bkash", "cash"); false when it is the last one used. The page
+    /// puts the account it's showing in place of a guess that wasn't named.
+    pub account_named: bool,
     pub category_id: Option<String>,
     /// "YYYY-MM-DD".
     pub date: String,
@@ -265,6 +268,7 @@ pub fn parse(conn: &Connection, text: &str, today: &str) -> Result<Guess> {
     }
 
     // Without an account named, the one used last (or the first).
+    let account_named = account_id.is_some();
     if account_id.is_none() {
         let last: Option<String> = conn
             .query_row("SELECT t.account_id FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE a.archived = 0 ORDER BY t.created DESC LIMIT 1", [], |r| r.get(0))
@@ -274,7 +278,7 @@ pub fn parse(conn: &Connection, text: &str, today: &str) -> Result<Guess> {
     }
     let currency = accounts.iter().find(|a| Some(&a.id) == account_id.as_ref()).map_or(money::BASE, |a| a.currency.as_str());
     let amount_minor = if amount.is_empty() { None } else { money::parse_amount(&amount, currency) };
-    Ok(Guess { kind, amount, amount_minor, account_id, category_id, date, payee })
+    Ok(Guess { kind, amount, amount_minor, account_id, account_named, category_id, date, payee })
 }
 
 /// A category for a line of text from a statement ("FOODPANDA*BD 1234", "SALARY OCT"): a payee
@@ -328,6 +332,10 @@ mod tests {
         assert_eq!((g.kind.as_str(), g.amount_minor, g.account_id.as_deref(), g.date.as_str()), ("expense", Some(25_000), Some(bkash.as_str()), "2026-10-26"));
         assert_eq!(g.category_id, Some(cat(&conn, "Eating out")));
         assert_eq!(g.payee, "Lunch");
+        assert!(g.account_named);
+        // No account in the text: the last one used, marked as a guess so the page can use its own.
+        let g = parse(&conn, "80 rickshaw", "2026-10-26").unwrap();
+        assert!(g.account_id.is_some() && !g.account_named);
 
         let g = parse(&conn, "+45000 salary city bank 25 oct", "2026-10-26").unwrap();
         assert_eq!((g.kind.as_str(), g.amount_minor, g.account_id.as_deref(), g.date.as_str()), ("income", Some(4_500_000), Some(city.as_str()), "2026-10-25"));

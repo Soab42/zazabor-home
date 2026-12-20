@@ -1,0 +1,454 @@
+/*
+ * Zazabor Wallet's look on the phone: Rickshaw Neon (PRODUCT.md, chosen 2026-12-20). The colours
+ * of a painted Dhaka rickshaw glow behind frosted glass, in the iOS-like style the owner asked for;
+ * Android's own behaviour (Back, insets, 48 dp targets) stays. Only the phone app loads this file
+ * (src/mobile/main.ts), and every rule is under `html.phone`.
+ *
+ * Night is the default scheme; the light one is for daylight, with deeper versions of the same
+ * colours so text stays readable in the sun. Cards are translucent fills over the painted
+ * background rather than live blur, which a WebView pays for on every scrolled frame; only what
+ * floats over moving content (the tab bar, sheets, dialogs) blurs.
+ */
+
+/* ---- palette */
+html.phone {
+  --neon-pink: #ff2d8a;
+  --neon-teal: #00d0c0;
+  --neon-yellow: #ffd400;
+  --neon-violet: #a98bff;
+  --neon-red: #ff6b6b;
+  --neon-green: #5ff0a8;
+  --neon-ground: #0b0f1e;
+  --neon-card: rgba(255, 255, 255, 0.075);
+  --neon-card-strong: rgba(30, 36, 64, 0.72);
+  --neon-edge: rgba(255, 255, 255, 0.17);
+  --neon-spec: rgba(255, 255, 255, 0.32);
+  --neon-shadow: 0 10px 28px rgba(0, 0, 0, 0.34);
+  /* How much the neon colours glow (none in daylight). */
+  --neon-glow: 1;
+
+  color-scheme: dark;
+  --fg: 255, 255, 255;
+  --bg: var(--neon-ground);
+  --bg-raised: #151a2e;
+  --glass-rgb: 22, 27, 50;
+  --text: #ffffff;
+  --text-2: #dfe4f5;
+  --muted: #b7c0df;
+  --faint: #8e97b9;
+  --danger: var(--neon-red);
+  --accent: var(--neon-pink);
+  --accent-hover: #ff5aa5;
+  --accent-ink: #ffffff;
+  --accent-soft: rgba(255, 45, 138, 0.18);
+  --focus: rgba(255, 45, 138, 0.55);
+  --scrim: rgba(4, 6, 16, 0.55);
+  --radius-md: 14px;
+  --radius-lg: 22px;
+  --radius-xl: 30px;
+}
+html.phone[data-theme="light"] {
+  --neon-pink: #d4126c;
+  --neon-teal: #00877c;
+  --neon-yellow: #a87c00;
+  --neon-violet: #6b4fd8;
+  --neon-red: #c62828;
+  --neon-green: #1b7f4b;
+  --neon-ground: #eef0f8;
+  --neon-card: rgba(255, 255, 255, 0.66);
+  --neon-card-strong: rgba(255, 255, 255, 0.86);
+  --neon-edge: rgba(255, 255, 255, 0.95);
+  --neon-spec: #ffffff;
+  --neon-shadow: 0 8px 22px rgba(40, 50, 90, 0.12);
+  --neon-glow: 0;
+
+  color-scheme: light;
+  --fg: 0, 0, 0;
+  --bg-raised: #ffffff;
+  --glass-rgb: 255, 255, 255;
+  --text: #141827;
+  --text-2: #2c3350;
+  --muted: #4f5878;
+  --faint: #737b98;
+  --accent-hover: #e0347f;
+  --accent-soft: rgba(212, 18, 108, 0.12);
+  --focus: rgba(212, 18, 108, 0.45);
+  --scrim: rgba(20, 24, 40, 0.3);
+}
+html.phone .wallet-module, html.phone .tt-overlay { --wl-in: var(--neon-green); --st-critical: var(--neon-red); --viz-1: var(--neon-teal); --viz-2: var(--neon-pink); }
+
+/* Account and category colours, pushed toward the rickshaw paint at night. */
+html.phone:not([data-theme="light"]) {
+  & .wl-c-pink { --tone: #ff2d8a; --tone-ink: #ff7ab8; }
+  & .wl-c-teal { --tone: #00d0c0; --tone-ink: #5ff0e4; }
+  & .wl-c-amber, & .wl-c-orange { --tone: #ffb000; --tone-ink: #ffd400; }
+  & .wl-c-purple, & .wl-c-indigo { --tone: #a98bff; --tone-ink: #c9b6ff; }
+}
+
+/* ---- the painted ground: rickshaw colours as light, still behind the glass */
+html.phone body, html.phone #app { background: var(--neon-ground); }
+html.phone .wallet-module { isolation: isolate; background: var(--neon-ground); }
+html.phone .wallet-module::before {
+  content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  background:
+    radial-gradient(60% 34% at 6% 14%, color-mix(in srgb, var(--neon-pink) 62%, transparent), transparent 72%),
+    radial-gradient(55% 32% at 104% 34%, color-mix(in srgb, var(--neon-teal) 52%, transparent), transparent 72%),
+    radial-gradient(60% 30% at -4% 74%, color-mix(in srgb, var(--neon-yellow) 30%, transparent), transparent 72%),
+    radial-gradient(65% 36% at 104% 98%, color-mix(in srgb, var(--neon-pink) 40%, transparent), transparent 72%);
+}
+html.phone[data-theme="light"] .wallet-module::before { opacity: 0.5; }
+html.phone .wl-main { background: transparent; }
+
+/* ---- glass, as one recipe */
+html.phone :is(.wl-card, .wl-ph-glass) {
+  border-radius: var(--radius-lg);
+  background: var(--neon-card);
+  box-shadow: inset 0 0 0 1px var(--neon-edge), inset 0 1px 0 var(--neon-spec), var(--neon-shadow);
+}
+html.phone .wl-card { padding: 14px 16px; }
+html.phone .wl-card-head h3 { font-size: 15px; font-weight: 650; }
+html.phone .wl-card-sub { color: var(--muted); font-size: 13px; }
+html.phone .wl-stat-label { color: var(--muted); font-size: 13px; font-weight: 500; letter-spacing: 0; text-transform: none; }
+html.phone .text-btn { min-height: 36px; color: var(--neon-teal); font-size: 14px; font-weight: 600; }
+
+/* ---- the bar: a large title with round glass buttons; quick add on Home, the month where it applies */
+html.phone .wl-bar {
+  flex-wrap: wrap; height: auto; gap: 8px; padding: 6px 16px 10px 20px;
+  background: transparent; -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none;
+}
+html.phone .wl-heading { display: contents; }
+html.phone .wl-title { order: 1; flex: 1; min-width: 0; font-size: 30px; font-weight: 750; letter-spacing: -0.02em; overflow: hidden; text-overflow: ellipsis; }
+html.phone .wl-bar > .icon-btn {
+  order: 2; width: 44px; height: 44px; min-width: 44px; min-height: 44px; border-radius: 22px; color: var(--text);
+  background: var(--neon-card); box-shadow: inset 0 0 0 1px var(--neon-edge), inset 0 1px 0 var(--neon-spec);
+}
+html.phone .wl-bar > .icon-btn.active { color: var(--neon-pink); }
+html.phone .wl-new { display: none; }
+html.phone .wl-month {
+  order: 3; flex: 1 1 100%; justify-content: space-between; height: 44px; padding: 0 4px; border-radius: 22px;
+  background: var(--neon-card); box-shadow: inset 0 0 0 1px var(--neon-edge);
+}
+html.phone .wl-month .icon-btn { width: 40px; height: 40px; border-radius: 20px; }
+html.phone .wl-month-label { font-size: 15px; }
+html.phone .wl-quick { order: 4; flex: 1 1 100%; max-width: none; min-width: 0; margin: 0; }
+html.phone .wallet-module:not([data-view="overview"]) .wl-quick { display: none; }
+html.phone .wallet-module[data-view="overview"] .wl-month { display: none; }
+html.phone .search.wl-quick-field {
+  height: 54px; padding: 0 18px; border-radius: 27px; gap: 10px; color: var(--muted);
+  background: var(--neon-card); box-shadow: inset 0 0 0 1px var(--neon-edge), inset 0 1px 0 var(--neon-spec), var(--neon-shadow);
+}
+html.phone .search.wl-quick-field:focus-within { box-shadow: inset 0 0 0 1.5px var(--neon-pink), 0 0 calc(var(--neon-glow) * 18px) color-mix(in srgb, var(--neon-pink) 45%, transparent); }
+html.phone .wl-quick-field .search-input { font-size: 16px; }
+html.phone .wl-quick-panel { border-radius: var(--radius-lg); background: var(--neon-card-strong); -webkit-backdrop-filter: var(--blur-strong); backdrop-filter: var(--blur-strong); }
+html.phone .wl-quick-actions .btn { height: 44px; border-radius: 22px; padding: 0 18px; }
+
+/* ---- the page scrolls under the floating tab bar */
+html.phone .wl-scroll { padding: 4px 16px calc(116px + var(--safe-bottom)); }
+html.phone .wl-view { gap: 12px; }
+
+/* ---- buttons */
+html.phone .btn { min-height: 40px; border-radius: 20px; padding: 0 16px; }
+html.phone .btn.small { min-height: 34px; border-radius: 17px; }
+html.phone .btn.primary {
+  background: var(--neon-pink); color: #fff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 0 calc(var(--neon-glow) * 18px) color-mix(in srgb, var(--neon-pink) 55%, transparent), 0 4px 12px rgba(0, 0, 0, 0.2);
+}
+html.phone .btn.primary:active { background: color-mix(in srgb, var(--neon-pink) 85%, black); }
+
+/* ---- Home (overview.ts, phone only) */
+html.phone .wl-ph-head { display: flex; align-items: center; justify-content: space-between; margin: 6px 4px -4px; }
+html.phone .wl-ph-head h3 { margin: 0; font-size: 16px; font-weight: 650; }
+
+html.phone .wl-neon-hero { position: relative; display: flex; flex-direction: column; gap: 2px; padding: 18px 18px 16px; border-radius: 28px; }
+html.phone .wl-neon-hero .wl-hero {
+  font-size: clamp(34px, 11.5vw, 46px); font-weight: 750; letter-spacing: -0.03em; line-height: 1.1; font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 calc(var(--neon-glow) * 24px) color-mix(in srgb, var(--neon-pink) 45%, transparent);
+}
+html.phone .wl-neon-flowers { position: absolute; top: 10px; right: 12px; line-height: 0; }
+html.phone .wl-neon-sync { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--neon-teal); font-size: 13px; font-weight: 600; }
+html.phone .wl-neon-sync.off { color: var(--muted); font-weight: 500; }
+
+html.phone .wl-neon-due {
+  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 72px; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--neon-yellow) 60%, transparent), inset 0 1px 0 var(--neon-spec), var(--neon-shadow);
+}
+html.phone .wl-neon-due.late { box-shadow: inset 0 0 0 1.5px var(--neon-red), var(--neon-shadow); }
+html.phone .wl-neon-due-text { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 2px; }
+html.phone .wl-neon-due-text strong { overflow: hidden; font-size: 16px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+html.phone .wl-neon-due-text .wl-card-sub { margin: 0; }
+html.phone .wl-neon-due-amount { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+html.phone .wl-neon-due-amount strong { color: var(--neon-yellow); font-size: 19px; font-weight: 750; font-variant-numeric: tabular-nums; white-space: nowrap; }
+html.phone .wl-neon-due.late .wl-neon-due-amount strong { color: var(--neon-red); }
+html.phone .wl-neon-due-amount .wl-card-sub { margin: 0; font-size: 12px; }
+
+html.phone .wl-neon-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+html.phone .wl-neon-tile {
+  display: flex; flex-direction: column; justify-content: space-between; gap: 10px; min-width: 0; min-height: 88px; padding: 12px 14px;
+  border: 0; border-radius: var(--radius-lg); color: var(--text); font: inherit; text-align: left; cursor: pointer;
+  background: var(--neon-card);
+  box-shadow: inset 0 0 0 1.25px var(--tone, var(--neon-edge)), inset 0 1px 0 var(--neon-spec),
+    0 0 calc(var(--neon-glow) * 16px) color-mix(in srgb, var(--tone, transparent) 30%, transparent), var(--neon-shadow);
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+html.phone .wl-neon-tile:active { transform: scale(0.97); }
+html.phone .wl-neon-tile-name { overflow: hidden; color: var(--tone-ink, var(--text)); font-size: 14px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+html.phone .wl-neon-tile strong { overflow: hidden; font-size: 20px; font-weight: 750; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+html.phone .wl-neon-tile.negative strong { color: var(--neon-red); }
+html.phone .wl-neon-tile .wl-card-sub { margin: -8px 0 0; font-size: 12px; }
+
+/* The total written out, as on a cheque. */
+html.phone .wl-neon-words { max-width: 86%; margin-top: 2px; color: var(--text-2); font-size: 13.5px; font-style: italic; line-height: 1.35; }
+
+/* Next due: days to go in a round neon badge; a rate change and the old instalment under it. */
+html.phone .wl-neon-days {
+  display: grid; flex: none; width: 52px; height: 52px; place-content: center; justify-items: center; border-radius: 50%;
+  box-shadow: inset 0 0 0 2px var(--neon-yellow), 0 0 calc(var(--neon-glow) * 14px) color-mix(in srgb, var(--neon-yellow) 40%, transparent);
+  color: var(--neon-yellow); line-height: 1;
+}
+html.phone .wl-neon-days strong { font-size: 20px; font-weight: 800; font-variant-numeric: tabular-nums; }
+html.phone .wl-neon-days span { margin-top: 2px; font-size: 11px; font-weight: 700; text-transform: uppercase; }
+html.phone .wl-neon-due.late .wl-neon-days { box-shadow: inset 0 0 0 2px var(--neon-red), 0 0 calc(var(--neon-glow) * 14px) color-mix(in srgb, var(--neon-red) 40%, transparent); color: var(--neon-red); }
+html.phone .wl-neon-due-note { color: var(--neon-yellow); font-size: 12.5px; font-weight: 600; }
+html.phone .wl-neon-was { color: var(--muted); font-size: 12px; }
+html.phone .wl-neon-was s { text-decoration-thickness: 1.5px; }
+
+/* Who owes whom: two small cards side by side. */
+html.phone .wl-neon-people { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: 10px; }
+html.phone .wl-neon-person { display: flex; min-width: 0; flex-direction: column; align-items: flex-start; gap: 2px; padding: 12px 14px 4px; }
+html.phone .wl-neon-person-text { display: flex; width: 100%; min-width: 0; flex-direction: column; gap: 2px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+html.phone .wl-neon-person-text .wl-card-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html.phone .wl-neon-person strong { font-size: 20px; font-weight: 750; font-variant-numeric: tabular-nums; }
+html.phone .wl-neon-person.in strong { color: var(--neon-green); }
+html.phone .wl-neon-person.out strong { color: var(--neon-yellow); }
+html.phone .wl-neon-person .text-btn { min-height: 40px; padding: 0; }
+
+/* Today, then the month so far. */
+html.phone .wl-neon-month { display: flex; flex-direction: column; gap: 8px; }
+html.phone .wl-neon-today { display: flex; align-items: baseline; justify-content: space-between; padding-bottom: 10px; box-shadow: inset 0 -1px 0 var(--neon-edge); font-size: 15px; font-weight: 600; }
+html.phone .wl-neon-today strong { color: var(--neon-red); font-size: 22px; font-weight: 750; font-variant-numeric: tabular-nums; }
+html.phone .wl-neon-month h3 { margin: 4px 0 0; font-size: 14px; font-weight: 650; }
+html.phone .wl-neon-cells { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+html.phone .wl-neon-cell { display: flex; min-width: 0; flex-direction: column; gap: 1px; }
+html.phone .wl-neon-cell .wl-card-sub { font-size: 12.5px; }
+html.phone .wl-neon-cell strong { overflow: hidden; font-size: 17px; font-weight: 750; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+html.phone .wl-neon-cell.in strong { color: var(--neon-green); }
+html.phone .wl-neon-cell.out strong { color: var(--neon-red); }
+html.phone .wl-neon-cell.kept strong { color: var(--text); }
+html.phone .wl-neon-split { display: flex; gap: 3px; height: 6px; margin-top: 2px; }
+html.phone .wl-neon-split span { min-width: 6px; border-radius: 3px; }
+html.phone .wl-neon-split .out { background: var(--neon-red); }
+html.phone .wl-neon-split .in { background: var(--neon-green); box-shadow: 0 0 calc(var(--neon-glow) * 10px) color-mix(in srgb, var(--neon-green) 50%, transparent); }
+html.phone .wl-neon-month > .wl-card-sub { margin: 0; }
+
+/* Rows inside cards: comfortable for a thumb. */
+html.phone :is(.wl-mini-account, .wl-mini-tx) { min-height: 52px; border-radius: 14px; }
+html.phone .wl-mini-amount { font-size: 15px; }
+
+/* ---- Accounts (accounts.ts, phone only): one list, grouped by kind */
+html.phone .wl-account-grid.wl-neon-groups { display: flex; flex-direction: column; gap: 16px; }
+html.phone .wl-neon-group h3 { margin: 0 4px 8px; color: var(--muted); font-size: 13px; font-weight: 650; }
+html.phone .wl-card.wl-neon-list { display: flex; flex-direction: column; padding: 0 4px 0 14px; }
+html.phone .wl-neon-acc {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 12px; min-height: 60px; padding: 8px 0;
+  cursor: pointer; box-shadow: inset 0 -1px 0 var(--neon-edge);
+}
+html.phone .wl-neon-acc:last-child { box-shadow: none; }
+html.phone .wl-neon-acc:active { opacity: 0.7; }
+html.phone .wl-neon-tag {
+  min-width: 52px; padding: 4px 8px; border-radius: 8px; color: var(--tone-ink, var(--text)); font-size: 11px; font-weight: 800; letter-spacing: 0.04em; text-align: center; text-transform: uppercase;
+  background: color-mix(in srgb, var(--tone, var(--muted)) 16%, transparent);
+  box-shadow: inset 0 0 0 1.25px var(--tone, var(--neon-edge)), 0 0 calc(var(--neon-glow) * 10px) color-mix(in srgb, var(--tone, transparent) 35%, transparent);
+}
+html.phone .wl-neon-acc-text { display: flex; min-width: 0; flex-direction: column; gap: 1px; }
+html.phone .wl-neon-acc-text strong { overflow: hidden; font-size: 15.5px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+html.phone .wl-neon-acc-text .wl-card-sub { overflow: hidden; font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap; }
+html.phone .wl-neon-acc-text .wl-card-sub.due { color: var(--neon-yellow); }
+html.phone .wl-neon-acc-text .wl-card-sub.late { color: var(--neon-red); }
+html.phone .wl-neon-acc-amount { font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+html.phone .wl-neon-acc-amount.negative { color: var(--neon-red); }
+html.phone .wl-neon-acc-amount.owed { color: var(--neon-yellow); }
+html.phone .wl-neon-acc-amount.in { color: var(--neon-green); }
+html.phone .wl-neon-acc .icon-btn { width: 36px; height: 44px; color: var(--faint); }
+html.phone .wl-neon-groups > .wl-account-add { min-height: 56px; flex-direction: row; justify-content: center; gap: 10px; border-radius: var(--radius-lg); }
+html.phone .wl-neon-groups > .wl-account-add > span { display: none; }
+
+/* ---- Activity (transactions.ts, phone only): a glass card for each day, with its total */
+html.phone .wl-transactions .wl-tx-list { display: flex; flex-direction: column; background: none; box-shadow: none; }
+html.phone .wl-day-head {
+  display: flex; align-items: baseline; justify-content: space-between; margin: 14px 6px 6px;
+  color: var(--muted); font-size: 12.5px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase;
+}
+html.phone .wl-day-head:first-child { margin-top: 2px; }
+html.phone .wl-day-net { font-size: 14px; letter-spacing: 0; font-variant-numeric: tabular-nums; text-transform: none; }
+html.phone .wl-day-net.out { color: var(--neon-red); }
+html.phone .wl-day-net.in { color: var(--neon-green); }
+html.phone .wl-day-rows {
+  display: flex; flex-direction: column; overflow: hidden; border-radius: var(--radius-lg);
+  background: var(--neon-card); box-shadow: inset 0 0 0 1px var(--neon-edge), inset 0 1px 0 var(--neon-spec), var(--neon-shadow);
+}
+html.phone .wl-day-rows > .wl-tx { border-radius: 0; box-shadow: inset 0 -1px 0 var(--neon-edge); }
+html.phone .wl-day-rows > .wl-tx:last-child { box-shadow: none; }
+html.phone .wl-day-rows .wl-tx-when { display: none; }
+html.phone .wl-day-rows .wl-tx-amount.out { color: var(--neon-red); }
+html.phone .wl-day-rows .wl-tx-amount.in { color: var(--neon-green); }
+
+/* ---- Budgets: the status says it in words; the bar takes the neon colour of the state */
+html.phone .wl-meter .wl-meter-fill { background: var(--neon-green); }
+html.phone .wl-meter.near .wl-meter-fill { background: var(--neon-yellow); }
+html.phone .wl-meter.over .wl-meter-fill {
+  background: repeating-linear-gradient(135deg, var(--neon-red) 0 6px, color-mix(in srgb, var(--neon-red) 70%, black) 6px 10px);
+  box-shadow: 0 0 calc(var(--neon-glow) * 10px) color-mix(in srgb, var(--neon-red) 50%, transparent);
+}
+html.phone .wl-budget-status.ok { color: var(--neon-green); }
+html.phone .wl-budget-status.near { color: var(--neon-yellow); }
+html.phone .wl-budget-status.over { color: var(--neon-red); }
+
+/* ---- a page's summary figures: one glass card of rows (or a 2 × 2 grid), not a stack of cards */
+html.phone .wl-view > .wl-tiles {
+  gap: 0; padding: 2px 0; border-radius: var(--radius-lg);
+  background: var(--neon-card); box-shadow: inset 0 0 0 1px var(--neon-edge), inset 0 1px 0 var(--neon-spec), var(--neon-shadow);
+}
+html.phone .wl-view > .wl-tiles > .wl-tile { padding: 12px 16px; border-radius: 0; background: none; box-shadow: inset 0 -1px 0 var(--neon-edge); }
+html.phone .wl-view > .wl-tiles:not(.wl-tiles-4) > .wl-tile:last-child { box-shadow: none; }
+html.phone .wl-view > .wl-tiles-4 > .wl-tile:nth-last-child(-n + 2) { box-shadow: none; }
+html.phone .wl-view > .wl-tiles-4 > .wl-tile:nth-child(odd) { box-shadow: inset -1px 0 0 var(--neon-edge), inset 0 -1px 0 var(--neon-edge); }
+html.phone .wl-view > .wl-tiles-4 > .wl-tile:nth-last-child(2):nth-child(odd) { box-shadow: inset -1px 0 0 var(--neon-edge); }
+html.phone .wl-tiles .wl-stat-value { font-variant-numeric: tabular-nums; }
+
+/* ---- Plans (plans.ts) */
+html.phone .wl-plan-table > .wl-card-head { flex-wrap: wrap; row-gap: 8px; }
+html.phone .wl-plan-table > .wl-card-head > div { flex: 1 1 100%; }
+html.phone .wl-plan-table > .wl-card-head > .spacer { display: none; }
+html.phone .wl-plan-table .wl-plan-tiles { gap: 0; margin: 4px 0; border-radius: 18px; background: rgba(var(--fg), 0.05); box-shadow: inset 0 0 0 1px var(--neon-edge); }
+html.phone .wl-plan-table .wl-plan-tiles > .wl-tile { padding: 10px 14px; background: none; box-shadow: none; }
+html.phone .wl-plan-table .wl-plan-tiles .wl-stat-value { font-size: 19px; }
+/* The rate changes: a yellow-edged card, as on Next due. */
+html.phone .wl-rate-changes {
+  padding: 12px 14px; border-radius: 18px;
+  box-shadow: inset 0 0 0 1.25px color-mix(in srgb, var(--neon-yellow) 60%, transparent), 0 0 calc(var(--neon-glow) * 16px) color-mix(in srgb, var(--neon-yellow) 12%, transparent);
+}
+html.phone .wl-rate-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+html.phone .wl-rate-head > strong { color: var(--neon-yellow); font-size: 13px; letter-spacing: 0.04em; text-transform: uppercase; }
+html.phone .wl-rate-head > .wl-card-sub { flex: 1 1 100%; order: 3; }
+html.phone .wl-rate-head > .spacer { flex: 1; }
+html.phone .wl-rate-list { margin: 8px 0 0; padding: 0; list-style: none; }
+html.phone .wl-rate-change { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; padding: 8px 0; box-shadow: inset 0 -1px 0 var(--neon-edge); }
+html.phone .wl-rate-change:last-child { box-shadow: none; }
+html.phone .wl-rate-change > .spacer { display: none; }
+html.phone .wl-rate-change > .wl-rate-from { font-weight: 700; }
+html.phone .wl-rate-change > span:nth-child(3) { flex: 1 1 100%; font-weight: 600; font-variant-numeric: tabular-nums; }
+html.phone .wl-rate-change > .text-btn { min-height: 36px; padding: 0 10px 0 0; }
+
+/* The short table around today. */
+html.phone .wl-pt h4 { margin: 6px 2px 8px; font-size: 17px; font-weight: 700; }
+html.phone .wl-pt-list { overflow: hidden; border-radius: 18px; background: rgba(var(--fg), 0.04); box-shadow: inset 0 0 0 1px var(--neon-edge); }
+html.phone .wl-pt-row {
+  display: grid; grid-template-columns: 26px minmax(0, 1fr) auto auto 68px; align-items: center; gap: 8px; min-height: 48px; padding: 0 12px;
+  font-size: 14px; font-variant-numeric: tabular-nums; box-shadow: inset 0 -1px 0 var(--neon-edge);
+}
+html.phone .wl-pt-row:last-child { box-shadow: none; }
+html.phone .wl-pt-row .num { text-align: right; white-space: nowrap; }
+html.phone .wl-pt-row > span:nth-child(3) { font-weight: 700; }
+html.phone .wl-pt-faint { color: var(--muted); }
+html.phone .wl-pt-no { color: var(--muted); font-weight: 700; }
+html.phone .wl-pt-head { min-height: 36px; color: var(--muted); font-size: 11.5px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; }
+html.phone .wl-pt-head > span:nth-child(3) { font-weight: 700; }
+html.phone .wl-pt-mark { display: flex; justify-content: flex-end; }
+html.phone .wl-pt-mark .btn { min-height: 32px; padding: 0 14px; }
+html.phone .wl-pt-chip {
+  padding: 3px 10px; border-radius: 11px; font-size: 11px; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase;
+  color: var(--muted); box-shadow: inset 0 0 0 1px var(--neon-edge);
+}
+html.phone .wl-pt-chip.paid { color: var(--neon-green); background: color-mix(in srgb, var(--neon-green) 12%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--neon-green) 55%, transparent); }
+html.phone .wl-pt-row.next { background: color-mix(in srgb, var(--neon-pink) 10%, transparent); }
+html.phone .wl-pt-row.missed > span:nth-child(2) { color: var(--neon-red); }
+html.phone .wl-pt-row.upcoming:not(.next) { color: var(--text-2); }
+html.phone .wl-pt-row[role="button"]:active { background: rgba(var(--fg), 0.06); }
+html.phone .wl-pt-change {
+  display: flex; align-items: center; gap: 10px; padding: 8px 12px; color: var(--neon-yellow); font-size: 11.5px; font-weight: 800; letter-spacing: 0.05em; text-transform: uppercase;
+  box-shadow: inset 0 -1px 0 var(--neon-edge);
+}
+html.phone .wl-pt-change::before, html.phone .wl-pt-change::after { content: ""; flex: 1; height: 1px; background: color-mix(in srgb, var(--neon-yellow) 50%, transparent); }
+html.phone .wl-pt-all { width: 100%; min-height: 44px; margin-top: 10px; }
+
+/* ---- Lent & Borrowed and Bills: the same colours as on Home */
+html.phone .wl-person-state { font-size: 11.5px; font-weight: 800; letter-spacing: 0.04em; }
+html.phone .wl-person-state.in { color: var(--neon-green); }
+html.phone .wl-person-state.out { color: var(--neon-yellow); }
+
+/* ---- the floating tab bar and the round Add button (main.ts) */
+html.phone .phone-tabs {
+  position: absolute; left: 12px; right: 12px; bottom: calc(14px + var(--safe-bottom)); z-index: 20;
+  display: flex; align-items: center; gap: 10px; pointer-events: none;
+}
+html.phone .phone-tabbar {
+  display: flex; flex: 1; min-width: 0; height: 64px; padding: 0 3px; align-items: center; justify-content: space-around; border-radius: 32px; pointer-events: auto;
+  background: var(--neon-card-strong); -webkit-backdrop-filter: blur(24px) saturate(180%); backdrop-filter: blur(24px) saturate(180%);
+  box-shadow: inset 0 0 0 1px var(--neon-edge), inset 0 1px 0 var(--neon-spec), 0 12px 30px rgba(0, 0, 0, 0.35);
+}
+html.phone .phone-tab {
+  display: flex; flex: 1; min-width: 0; height: 54px; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  border: 0; border-radius: 27px; background: transparent; color: var(--muted); font: inherit; font-size: 11px; font-weight: 600; cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast);
+}
+html.phone .phone-tab span { overflow: hidden; max-width: 100%; letter-spacing: -0.01em; text-overflow: ellipsis; white-space: nowrap; }
+html.phone .phone-tab.active { background: rgba(var(--fg), 0.13); color: var(--text); }
+html.phone .phone-tab:active { transform: scale(0.95); }
+html.phone .phone-add {
+  display: grid; flex: none; width: 64px; height: 64px; place-items: center; border: 0; border-radius: 32px; pointer-events: auto; cursor: pointer;
+  background: var(--neon-teal); color: var(--neon-ground);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 0 calc(var(--neon-glow) * 22px) color-mix(in srgb, var(--neon-teal) 60%, transparent), 0 8px 20px rgba(0, 0, 0, 0.3);
+  transition: transform 0.1s var(--ease-out);
+}
+html.phone[data-theme="light"] .phone-add { color: #fff; }
+html.phone .phone-add:active { transform: scale(0.94); }
+html.phone .phone-add .icon { stroke-width: 2.4; }
+
+/* ---- More (main.ts): a bottom sheet of the other views */
+html.phone .phone-more-overlay {
+  position: absolute; inset: 0; z-index: 40; display: flex; align-items: flex-end; padding: 8px 8px calc(8px + var(--safe-bottom));
+  background: var(--scrim); opacity: 0; pointer-events: none; transition: opacity var(--dur-med) var(--ease-out);
+}
+html.phone .phone-more-overlay.open { opacity: 1; pointer-events: auto; }
+html.phone .phone-more {
+  width: 100%; padding: 10px 16px 16px; border-radius: 34px; translate: 0 24px; transition: translate var(--dur-med) var(--ease-out);
+  background: var(--neon-card-strong); -webkit-backdrop-filter: blur(30px) saturate(180%); backdrop-filter: blur(30px) saturate(180%);
+  box-shadow: inset 0 0 0 1px var(--neon-edge), inset 0 1px 0 var(--neon-spec), 0 20px 50px rgba(0, 0, 0, 0.45);
+}
+html.phone .phone-more-overlay.open .phone-more { translate: 0 0; }
+html.phone .phone-grab { width: 38px; height: 5px; margin: 0 auto 12px; border-radius: 3px; background: rgba(var(--fg), 0.3); }
+html.phone .phone-more h2 { margin: 0 4px 10px; font-size: 20px; font-weight: 700; }
+html.phone .phone-more-list { display: flex; flex-direction: column; gap: 6px; }
+html.phone .phone-more-item {
+  display: flex; align-items: center; gap: 14px; min-height: 56px; padding: 0 14px; border: 0; border-radius: 18px; cursor: pointer;
+  background: var(--neon-card); box-shadow: inset 0 0 0 1px var(--neon-edge); color: var(--text); font: inherit; font-size: 16px; font-weight: 550; text-align: left;
+}
+html.phone .phone-more-item > span:nth-child(2) { flex: 1; }
+html.phone .phone-more-item > .icon { color: var(--faint); }
+html.phone .phone-more-glyph { display: grid; width: 34px; height: 34px; place-items: center; border-radius: 11px; background: var(--accent-soft); color: var(--neon-pink); }
+html.phone .phone-more-item:nth-child(2) .phone-more-glyph { background: color-mix(in srgb, var(--neon-teal) 18%, transparent); color: var(--neon-teal); }
+html.phone .phone-more-item:nth-child(3) .phone-more-glyph { background: color-mix(in srgb, var(--neon-yellow) 18%, transparent); color: var(--neon-yellow); }
+html.phone .phone-more-item:nth-child(4) .phone-more-glyph { background: color-mix(in srgb, var(--neon-violet) 20%, transparent); color: var(--neon-violet); }
+html.phone .phone-updates {
+  display: flex; width: 100%; align-items: center; gap: 8px; margin-top: 12px; padding: 12px 14px; border: 0; border-radius: 18px;
+  background: transparent; color: var(--muted); font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+}
+html.phone .phone-updates-check { margin-left: auto; color: var(--neon-teal); font-weight: 600; }
+
+/* ---- dialogs and sheets rise from the bottom as glass sheets */
+html.phone .modal-overlay { align-items: end; padding: 8px 8px calc(8px + var(--safe-bottom)); }
+html.phone .modal {
+  width: 100%; max-height: calc(100dvh - var(--safe-top) - 24px); border-radius: 30px;
+  background: var(--neon-card-strong); -webkit-backdrop-filter: blur(30px) saturate(180%); backdrop-filter: blur(30px) saturate(180%);
+  box-shadow: inset 0 0 0 1px var(--neon-edge), inset 0 1px 0 var(--neon-spec), 0 20px 50px rgba(0, 0, 0, 0.45);
+}
+html.phone .modal-head { padding: 18px 14px 12px 20px; box-shadow: none; }
+html.phone .modal-head .icon-btn { width: 40px; height: 40px; border-radius: 20px; background: rgba(var(--fg), 0.08); }
+html.phone .modal-body { padding: 4px 20px 12px; }
+html.phone .modal-foot { padding: 12px 16px 16px; box-shadow: none; }
+html.phone .modal-foot .btn { min-height: 48px; border-radius: 24px; }
+html.phone .modal input:not([type="checkbox"], [type="radio"]), html.phone .modal select, html.phone .modal textarea { border-radius: 14px; }
+
+@media (prefers-reduced-motion: reduce) {
+  html.phone :is(.phone-more, .phone-more-overlay, .phone-tab, .phone-add, .wl-neon-tile) { transition: none; }
+}

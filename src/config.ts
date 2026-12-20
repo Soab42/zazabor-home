@@ -290,20 +290,22 @@ function normalizeClipboard(raw: Partial<ClipboardSettings> | undefined): Clipbo
 export interface WalletSettings {
   /** Amounts show as ••• (for sharing the screen). */
   hideAmounts: boolean;
+  /** Only the total of all accounts shows as ৳••• (each account's own amount still shows). */
+  hideTotal: boolean;
   /** An uploaded statement goes straight in when its balance check passes (else it's shown first). */
   autoImportStatements: boolean;
   /** Which account a statement goes to, by its bank and the last four digits ("bkash|5678"). */
   statementAccounts: Record<string, string>;
 }
 
-const DEFAULT_WALLET: WalletSettings = { hideAmounts: false, autoImportStatements: false, statementAccounts: {} };
+const DEFAULT_WALLET: WalletSettings = { hideAmounts: false, hideTotal: false, autoImportStatements: false, statementAccounts: {} };
 
 function normalizeWallet(raw: Partial<WalletSettings> | undefined): WalletSettings {
   const accounts: Record<string, string> = {};
   if (raw?.statementAccounts && typeof raw.statementAccounts === "object") {
     for (const [k, v] of Object.entries(raw.statementAccounts)) if (typeof v === "string" && k.length < 120) accounts[k] = v;
   }
-  return { ...DEFAULT_WALLET, hideAmounts: raw?.hideAmounts === true, autoImportStatements: raw?.autoImportStatements === true, statementAccounts: accounts };
+  return { ...DEFAULT_WALLET, hideAmounts: raw?.hideAmounts === true, hideTotal: raw?.hideTotal === true, autoImportStatements: raw?.autoImportStatements === true, statementAccounts: accounts };
 }
 
 /** Office: Docs and Sheets. */
