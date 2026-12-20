@@ -55,6 +55,26 @@
 .vp-alone-card[hidden] { display: none; }
 .vp-alone-title { max-width: 520px; overflow: hidden; color: rgba(255, 255, 255, 0.92); font-size: var(--text-lg); font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
 .vp-alone-card p { max-width: 380px; margin: 0 0 6px; font-size: var(--text-md); line-height: 1.5; }
+/* A phone's screen in its own window: only the picture, with pin and close while the pointer is over it. */
+.vp.phone-screen .vp-rail, .vp.phone-screen .vp-top, .vp.phone-screen .vp-bar, .vp.phone-screen .vp-sidebar, .vp.phone-screen .vp-panel { display: none; }
+.vp-phone-tools {
+  position: absolute; top: 8px; right: 8px; z-index: 4; display: flex; gap: 4px; padding: 3px; border-radius: 999px;
+  background: rgba(16, 16, 22, 0.86); color: #fff; opacity: 0; transition: opacity var(--dur-med) var(--ease-out);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.3), 0 4px 14px rgba(0, 0, 0, 0.4);
+}
+.vp-stage:hover .vp-phone-tools { opacity: 1; }
+/* White on a near-solid disc: the buttons sit over the phone's own status bar, where the theme's
+   dim icon colour disappeared. */
+.vp-phone-tools .icon-btn { color: #fff; }
+.vp-phone-tools .icon-btn:hover { background: rgba(255, 255, 255, 0.16); }
+.vp-phone-tools .icon-btn.active { color: var(--accent); }
+/* While the phone is controlled from this window: the toolbar stays, and the picture takes the clicks. */
+.vp-stage:has(.pc-overlay) .vp-phone-tools { opacity: 1; box-shadow: 0 0 0 2px #e5484d; }
+.pc-overlay { position: absolute; inset: 0; z-index: 3; cursor: crosshair; outline: none; touch-action: none; }
+.pc-bar {
+  position: absolute; left: 50%; bottom: 10px; z-index: 4; display: flex; gap: 2px; padding: 3px; border-radius: 999px; transform: translateX(-50%);
+  background: rgba(20, 20, 24, 0.72); color: rgba(255, 255, 255, 0.92); max-width: calc(100% - 16px); overflow-x: auto;
+}
 .vp-sections { position: absolute; inset: 0; overflow-y: auto; }
 .vp.view-player .vp-sections { display: none; }
 

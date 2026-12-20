@@ -23,6 +23,7 @@ use std::collections::{BTreeSet, HashMap};
 use super::dates;
 use super::db::{self, db_err, valid_date, Result};
 use super::money;
+use super::rates::{self, RateChange, Rates};
 use crate::notes::new_id;
 
 /// The longest plan: 50 years.
@@ -50,6 +51,10 @@ pub struct Plan {
     pub method: String,
     /// A loan's installment as the bank states it, when typed.
     pub payment_typed: Option<i64>,
+    /// The yearly rate in effect today (after any rate change).
+    pub rate_now_bp: i64,
+    /// Changes of rate or installment from a day on, in date order.
+    pub changes: Vec<RateChange>,
     /// A DPS's maturity value as the bank states it, when typed.
     pub maturity_typed: Option<i64>,
     /// Installments paid before the account was added here (they post nothing).
@@ -221,6 +226,8 @@ struct Terms {
     method: String,
     payment: Option<i64>,
     maturity: Option<i64>,
+    /// The rate as it goes: `rate_bp`, then the changes.
+    rates: Rates,
 }
 
 /// One installment of the plan as agreed.
@@ -236,17 +243,17 @@ fn monthly_rate(rate_bp: i64) -> f64 {
     rate_bp as f64 / 10_000.0 / 12.0
 }
 
-/// Interest on `balance` for `days` at `rate_bp` a year, actual days over 365.
-fn daily_interest(balance: i64, rate_bp: i64, days: i64) -> i64 {
-    (balance as f64 * rate_bp as f64 / 10_000.0 * days.max(0) as f64 / 365.0).round() as i64
+/// The same installment each month that pays `balance` off over `left` months at `rate_bp`.
+fn annuity(balance: i64, rate_bp: i64, left: i64) -> i64 {
+    let (i, left) = (monthly_rate(rate_bp), left.max(1));
+    if i == 0.0 {
+        return (balance as f64 / left as f64).ceil() as i64;
+    }
+    (balance as f64 * i / (1.0 - (1.0 + i).powi(-(left as i32)))).round() as i64
 }
 
 fn date_of(t: &Terms, no: i64) -> String {
     dates::in_month(&t.start_date, no - 1, dates::parts(&t.start_date).2)
-}
-
-fn days(a: &str, b: &str) -> i64 {
-    dates::day_number(b) - dates::day_number(a)
 }
 
 /// A loan as agreed. Reducing (and daily): the same installment each month (the bank's, or
@@ -379,7 +386,9 @@ fn terms_of(conn: &Connection, input: &PlanInput) -> Result<(Terms, db::Account)
         method: method.into(),
         payment: if loan && method != "flat" { typed(&input.payment)? } else { None },
         maturity: if loan { None } else { typed(&input.maturity)? },
+        rates: Rates::default(),
     };
+    let terms = Terms { rates: Rates::new(terms.rate_bp, Vec::new()), ..terms };
     Ok((terms, from))
 }
 
@@ -433,7 +442,17 @@ fn stored_row(r: &Row) -> rusqlite::Result<Stored> {
         id: r.get(0)?,
         account_id: r.get(2)?,
         disburse_date: r.get::<_, Option<String>>(14)?.unwrap_or_else(|| default_disburse(&start)),
-        terms: Terms { kind: r.get(1)?, amount: r.get(3)?, rate_bp: r.get(4)?, months: r.get(5)?, start_date: start, method: r.get(7)?, payment: r.get(8)?, maturity: r.get(9)? },
+        terms: Terms {
+            kind: r.get(1)?,
+            amount: r.get(3)?,
+            rate_bp: r.get(4)?,
+            months: r.get(5)?,
+            start_date: start,
+            method: r.get(7)?,
+            payment: r.get(8)?,
+            maturity: r.get(9)?,
+            rates: Rates::new(r.get(4)?, Vec::new()),
+        },
         paid_before: r.get(10)?,
         pay_from: r.get(11)?,
         auto_post: r.get(12)?,
@@ -443,14 +462,21 @@ fn stored_row(r: &Row) -> rusqlite::Result<Stored> {
     })
 }
 
+/// A stored plan with its rate changes read in.
+fn with_changes(conn: &Connection, mut s: Stored) -> Result<Stored> {
+    s.terms.rates.changes = rates::list(conn, "plan_id", &s.id)?;
+    Ok(s)
+}
+
 fn stored(conn: &Connection, id: &str) -> Result<Stored> {
-    conn.query_row(&format!("{SELECT} WHERE id = ?1"), [id], stored_row).optional().map_err(db_err)?.ok_or_else(|| "That DPS or loan no longer exists.".into())
+    let s = conn.query_row(&format!("{SELECT} WHERE id = ?1"), [id], stored_row).optional().map_err(db_err)?.ok_or("That DPS or loan no longer exists.")?;
+    with_changes(conn, s)
 }
 
 fn all_stored(conn: &Connection) -> Result<Vec<Stored>> {
     let mut stmt = conn.prepare(&format!("{SELECT} ORDER BY created")).map_err(db_err)?;
-    let rows = stmt.query_map([], stored_row).map_err(db_err)?;
-    rows.collect::<std::result::Result<_, _>>().map_err(db_err)
+    let rows: Vec<Stored> = stmt.query_map([], stored_row).map_err(db_err)?.collect::<std::result::Result<_, _>>().map_err(db_err)?;
+    rows.into_iter().map(|s| with_changes(conn, s)).collect()
 }
 
 #[derive(Clone, Debug)]
@@ -518,6 +544,8 @@ struct Computed {
     interest_paid: i64,
     /// The opening balance of the plan's account.
     opening: i64,
+    /// The rate in effect today.
+    rate_now: i64,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -574,16 +602,16 @@ fn compute(s: &Stored, pays: &[Payment], today: &str) -> Result<Computed> {
         balance = before.map_or(t.amount, |c| c.balance);
         last_date = Some(before.map_or(s.disburse_date.clone(), |c| c.date.clone()));
         // Interest charged by the month for the installments a payment pays.
-        let monthly = |balance: i64, from: i64, count: i64| -> i64 {
+        let monthly = |balance: i64, from: i64, count: i64, date: &str| -> i64 {
             match t.method.as_str() {
                 "flat" => (from..from + count).filter(|k| (1..=n).contains(k)).map(|k| sched[k as usize - 1].interest).sum(),
-                _ => (balance as f64 * monthly_rate(t.rate_bp)).round() as i64 * count,
+                _ => (balance as f64 * monthly_rate(t.rates.on(date))).round() as i64 * count,
             }
         };
         for p in pays {
             let accrued = match t.method.as_str() {
-                "daily" => daily_interest(balance, t.rate_bp, last_date.as_deref().map_or(0, |d| days(d, &p.date))),
-                _ => p.no.map_or(0, |no| monthly(balance, no, p.count.max(1))),
+                "daily" => last_date.as_deref().map_or(0, |d| t.rates.daily(balance, d, &p.date)),
+                _ => p.no.map_or(0, |no| monthly(balance, no, p.count.max(1), &p.date)),
             };
             let due = p.interest.unwrap_or(carry + accrued);
             let interest = p.amount.min(due).max(0);
@@ -614,7 +642,7 @@ fn compute(s: &Stored, pays: &[Payment], today: &str) -> Result<Computed> {
         balance = before.map_or(0, |c| c.balance);
         last_date = before.map(|c| c.date.clone());
         for p in pays {
-            let accrued = last_date.as_deref().map_or(0, |d| daily_interest(balance, t.rate_bp, days(d, &p.date)));
+            let accrued = last_date.as_deref().map_or(0, |d| t.rates.daily(balance, d, &p.date));
             balance += accrued + p.amount;
             deposited += p.amount;
             if last_date.as_deref().is_none_or(|d| d < p.date.as_str()) {
@@ -642,7 +670,7 @@ fn compute(s: &Stored, pays: &[Payment], today: &str) -> Result<Computed> {
         if !covered.contains(&k) {
             let c = &sched[k as usize - 1];
             let kind = if c.date.as_str() <= today { "missed" } else { "upcoming" };
-            paid_rows.push(row(kind, Some(k), &c.date, if loan { usual } else { t.amount }, 0, 0, 0, 0));
+            paid_rows.push(row(kind, Some(k), &c.date, if loan { t.rates.payment_on(&c.date).or(t.payment).unwrap_or(usual) } else { t.rates.payment_on(&c.date).unwrap_or(t.amount) }, 0, 0, 0, 0));
         }
     }
     paid_rows.sort_by(|a, b| a.date.cmp(&b.date).then(a.no.cmp(&b.no)));
@@ -650,6 +678,9 @@ fn compute(s: &Stored, pays: &[Payment], today: &str) -> Result<Computed> {
     // What's still to come.
     let mut end_date = last_date.clone().unwrap_or_else(|| t.start_date.clone());
     let mut deposited = if loan { 0 } else { rows.iter().filter(|r| r.kind == "payment" || r.kind == "before").map(|r| r.payment_minor).sum::<i64>() };
+    // A rate change with no installment of its own: the installment worked out again from what's
+    // owed then, over the installments left (change id → installment).
+    let mut reworked: Option<(String, i64)> = None;
     for k in highest + 1..=n {
         if loan && balance <= 0 {
             break;
@@ -658,12 +689,21 @@ fn compute(s: &Stored, pays: &[Payment], today: &str) -> Result<Computed> {
         let status = if c.date.as_str() <= today { "due" } else { "upcoming" };
         if loan {
             let accrued = match t.method.as_str() {
-                "daily" => daily_interest(balance, t.rate_bp, last_date.as_deref().map_or(0, |d| days(d, &c.date))),
+                "daily" => last_date.as_deref().map_or(0, |d| t.rates.daily(balance, d, &c.date)),
                 "flat" => c.interest,
-                _ => (balance as f64 * monthly_rate(t.rate_bp)).round() as i64,
+                _ => (balance as f64 * monthly_rate(t.rates.on(&c.date))).round() as i64,
             };
             let due = carry + accrued;
-            let mut pay = if k == n { balance + due } else { t.payment.unwrap_or(usual) };
+            let installment = match t.rates.change_on(&c.date) {
+                Some(ch) if ch.payment_minor.is_none() && t.method != "flat" && t.rates.payment_on(&c.date).is_none() => {
+                    if reworked.as_ref().is_none_or(|r| r.0 != ch.id) {
+                        reworked = Some((ch.id.clone(), annuity(balance, t.rates.on(&c.date), n - k + 1)));
+                    }
+                    reworked.as_ref().map_or(usual, |r| r.1)
+                }
+                _ => t.rates.payment_on(&c.date).or(t.payment).unwrap_or(usual),
+            };
+            let mut pay = if k == n { balance + due } else { installment };
             let interest = pay.min(due);
             let mut principal = (pay - interest).min(balance);
             if principal == balance {
@@ -677,24 +717,28 @@ fn compute(s: &Stored, pays: &[Payment], today: &str) -> Result<Computed> {
             interest_total += interest;
             rows.push(row(status, Some(k), &c.date, pay, principal, interest, balance, carry));
         } else {
-            let accrued = last_date.as_deref().map_or(0, |d| daily_interest(balance, t.rate_bp, days(d, &c.date)));
-            balance += accrued + t.amount;
-            deposited += t.amount;
-            rows.push(row(status, Some(k), &c.date, t.amount, deposited, balance - deposited, balance, 0));
+            let accrued = last_date.as_deref().map_or(0, |d| t.rates.daily(balance, d, &c.date));
+            let deposit = t.rates.payment_on(&c.date).unwrap_or(t.amount);
+            balance += accrued + deposit;
+            deposited += deposit;
+            rows.push(row(status, Some(k), &c.date, deposit, deposited, balance - deposited, balance, 0));
         }
         last_date = Some(c.date.clone());
         end_date = c.date.clone();
     }
+    // The usual installment now: the next one still to pay (not the last, which settles the
+    // rest), else the one in effect today.
+    let next_usual = rows.iter().find(|r| matches!(r.kind.as_str(), "due" | "upcoming") && r.no.is_some_and(|k| k < n)).map(|r| r.payment_minor);
     let (payment, total) = if loan {
-        (t.payment.unwrap_or(usual), t.amount + interest_total)
+        (next_usual.unwrap_or_else(|| t.rates.payment_on(today).or(t.payment).unwrap_or(usual)), t.amount + interest_total)
     } else {
         // A DPS matures a month after its last deposit, with that month's interest.
         let maturity = dates::in_month(&end_date, 1, dates::parts(&t.start_date).2);
-        let value = balance + last_date.as_deref().map_or(0, |d| daily_interest(balance, t.rate_bp, days(d, &maturity)));
+        let value = balance + last_date.as_deref().map_or(0, |d| t.rates.daily(balance, d, &maturity));
         let value = t.maturity.unwrap_or(value);
         interest_total = value - deposited;
         end_date = maturity;
-        (t.amount, value)
+        (t.rates.payment_on(today).unwrap_or(t.amount), value)
     };
     let next = rows.iter().find(|r| matches!(r.kind.as_str(), "missed" | "due" | "upcoming")).and_then(|r| r.no.map(|no| (no, r.date.clone())));
     let overdue = rows.iter().filter(|r| r.kind == "missed" || r.kind == "due").count() as i64;
@@ -726,6 +770,7 @@ fn compute(s: &Stored, pays: &[Payment], today: &str) -> Result<Computed> {
         paid_amount,
         interest_paid,
         opening,
+        rate_now: t.rates.on(today),
     })
 }
 
@@ -743,6 +788,8 @@ fn finish(s: &Stored, account: &db::Account, c: &Computed) -> Plan {
         start_date: s.terms.start_date.clone(),
         method: s.terms.method.clone(),
         payment_typed: s.terms.payment,
+        rate_now_bp: c.rate_now,
+        changes: s.terms.rates.changes.clone(),
         maturity_typed: s.terms.maturity,
         paid_before: s.paid_before,
         pay_from: s.pay_from.clone(),
@@ -1268,6 +1315,64 @@ pub fn after_delete(conn: &mut Connection, now: i64) -> Result<()> {
 
 /// Removes the plan. What it posted stays as ordinary transfers and the account stays with them;
 /// an account nothing was posted to goes too.
+/// Adds or changes a rate change on a loan or a DPS, then works its table out again.
+pub fn save_change(conn: &mut Connection, input: &rates::RateChangeInput, today: &str, now: i64) -> Result<PlanDetail> {
+    let plan_id = input.plan_id.clone().ok_or("Pick the loan or DPS it's for.")?;
+    let s = stored(conn, &plan_id)?;
+    let account = db::accounts(conn)?.into_iter().find(|a| a.id == s.account_id).ok_or("That account no longer exists.")?;
+    let checked = rates::check(input, &account.currency)?;
+    let tx = conn.transaction().map_err(db_err)?;
+    if let Some(id) = input.id.as_deref() {
+        if rates::owner(&tx, id)?.0.as_deref() != Some(plan_id.as_str()) {
+            return Err("That rate change is on another plan.".into());
+        }
+    }
+    rates::write(&tx, input.id.as_deref(), &checked, &input.note, now)?;
+    follow_changes(&tx, &plan_id)?;
+    rebuild(&tx, &plan_id, now)?;
+    tx.commit().map_err(db_err)?;
+    detail(conn, &plan_id, today)
+}
+
+/// Removes a rate change from a loan or a DPS, then works its table out again.
+pub fn delete_change(conn: &mut Connection, id: &str, today: &str, now: i64) -> Result<PlanDetail> {
+    let tx = conn.transaction().map_err(db_err)?;
+    let plan_id = rates::delete(&tx, id)?.0.ok_or("That rate change isn't on a loan or a DPS.")?;
+    follow_changes(&tx, &plan_id)?;
+    rebuild(&tx, &plan_id, now)?;
+    tx.commit().map_err(db_err)?;
+    detail(conn, &plan_id, today)
+}
+
+/// The installments that posted by themselves and weren't changed by hand take the installment
+/// in effect on their day, so one posted at the old amount before the change was typed comes
+/// right. Payments typed or changed by hand stay as they are.
+fn follow_changes(conn: &Connection, plan_id: &str) -> Result<()> {
+    let s = stored(conn, plan_id)?;
+    let t = &s.terms;
+    let sched = rows_of(t)?;
+    for p in payments(conn, plan_id)? {
+        let Some(no) = p.no else { continue };
+        let auto = p.id == super::sync::derived_id(&["plan-payment", plan_id, &no.to_string()]);
+        let untouched: bool = conn.query_row("SELECT updated = created FROM plan_payments WHERE id = ?1", [&p.id], |r| r.get(0)).map_err(db_err)?;
+        if !auto || !untouched || p.count > 1 || no >= t.months {
+            continue;
+        }
+        // With only the rate changed by then, a loan's installment is worked out again in the
+        // table; it's left as posted.
+        let own = if t.kind == "loan" { t.payment.or_else(|| sched.get(no as usize - 1).map(|c| c.payment)) } else { Some(t.amount) };
+        let set = match t.rates.payment_on(&p.date) {
+            Some(typed) => Some(typed),
+            None if t.kind == "loan" && t.rates.change_on(&p.date).is_some() => None,
+            None => own,
+        };
+        if let Some(amount) = set.filter(|a| *a != p.amount) {
+            conn.execute("UPDATE plan_payments SET amount_minor = ?2 WHERE id = ?1", params![p.id, amount]).map_err(db_err)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn delete(conn: &mut Connection, id: &str) -> Result<()> {
     let s = stored(conn, id)?;
     let tx = conn.transaction().map_err(db_err)?;
@@ -1512,6 +1617,73 @@ mod tests {
         assert_eq!(detail(&conn, &d.plan.id, "2026-03-15").unwrap().rows[1].kind, "missed");
         pay(&mut conn, &d.plan.id, 2, None, "2026-03-15", 6).unwrap();
         assert_eq!(detail(&conn, &d.plan.id, "2026-03-15").unwrap().plan.paid, 3);
+    }
+
+    fn rate_change(plan: &str, from: &str, rate: &str, payment: &str) -> rates::RateChangeInput {
+        rates::RateChangeInput { id: None, plan_id: Some(plan.into()), fdr_id: None, from_date: from.into(), rate: rate.into(), payment: payment.into(), note: String::new() }
+    }
+
+    #[test]
+    fn a_lower_installment_from_a_day_on() {
+        let mut conn = fresh();
+        let bank = add_account(&conn, "Bank", "bank", "BDT", None);
+        let d = save(&mut conn, input("loan", &bank), "2025-12-20", 1).unwrap();
+        // Three posted by themselves at 8,884.88; the bank lowered it to 8,000 from March.
+        assert_eq!(post_due(&mut conn, "2026-03-15", 2).unwrap(), 3);
+        let after = save_change(&mut conn, &rate_change(&d.plan.id, "2026-03-01", "", "8,000"), "2026-03-15", 3).unwrap();
+        let paid: Vec<i64> = after.rows.iter().filter(|r| r.kind == "payment").map(|r| r.payment_minor).collect();
+        // The one posted on 10 March at the old amount follows the change; the two before don't.
+        assert_eq!(paid, [888_488, 888_488, 800_000]);
+        assert_eq!(balance(&conn, &bank), -(2 * 888_488 + 800_000));
+        // The rest are projected at the new installment, and the table still pays it all off.
+        let next = after.rows.iter().find(|r| r.kind == "upcoming").unwrap();
+        assert_eq!((next.no, next.payment_minor), (Some(4), 800_000));
+        assert_eq!(after.plan.payment_minor, 800_000);
+        assert_eq!(after.rows.iter().map(|r| r.principal_minor).sum::<i64>(), 10_000_000);
+        assert_eq!(after.plan.changes.len(), 1);
+        // Taking the change back puts the posted one back at the old amount.
+        let back = delete_change(&mut conn, &after.plan.changes[0].id, "2026-03-15", 4).unwrap();
+        assert_eq!(back.rows.iter().filter(|r| r.kind == "payment").map(|r| r.payment_minor).collect::<Vec<_>>(), [888_488; 3]);
+        assert!(back.plan.changes.is_empty());
+    }
+
+    #[test]
+    fn a_new_rate_works_the_installment_out_again() {
+        let mut conn = fresh();
+        let bank = add_account(&conn, "Bank", "bank", "BDT", None);
+        let mut i = input("loan", &bank);
+        i.auto_post = false;
+        let d = save(&mut conn, i, "2025-12-20", 1).unwrap();
+        let after = save_change(&mut conn, &rate_change(&d.plan.id, "2026-06-01", "6", ""), "2025-12-20", 2).unwrap();
+        assert_eq!((after.plan.rate_bp, after.plan.rate_now_bp), (1200, 1200));
+        let rows = &after.rows;
+        // Up to May at 12% and 8,884.88; from June the rest over the 7 months left at 6%.
+        assert_eq!(rows[4].payment_minor, 888_488);
+        let owed = rows[4].balance_minor;
+        assert_eq!(rows[5].interest_minor, (owed as f64 * 0.06 / 12.0).round() as i64);
+        assert_eq!(rows[5].payment_minor, annuity(owed, 600, 7));
+        assert!(rows[5].payment_minor < 888_488);
+        assert_eq!(rows.iter().map(|r| r.principal_minor).sum::<i64>(), 10_000_000);
+        assert_eq!(rows.last().unwrap().balance_minor, 0);
+        assert_eq!(detail(&conn, &d.plan.id, "2026-07-01").unwrap().plan.rate_now_bp, 600);
+    }
+
+    #[test]
+    fn a_dps_deposit_and_rate_change() {
+        let mut conn = fresh();
+        let bank = add_account(&conn, "Bank", "bank", "BDT", None);
+        let mut i = input("dps", &bank);
+        i.auto_post = false;
+        let d = save(&mut conn, i, "2025-12-20", 1).unwrap();
+        let before = d.plan.total_minor;
+        let after = save_change(&mut conn, &rate_change(&d.plan.id, "2026-07-01", "8", "6,000"), "2025-12-20", 2).unwrap();
+        assert_eq!(after.rows[5].payment_minor, 500_000);
+        assert_eq!(after.rows[6].payment_minor, 600_000);
+        assert_eq!(after.rows.last().unwrap().principal_minor, 6 * 500_000 + 6 * 600_000);
+        assert!(after.plan.total_minor > before);
+        // A change needs a day and something to change.
+        assert!(save_change(&mut conn, &rate_change(&d.plan.id, "2026-07-01", "", ""), "2025-12-20", 3).is_err());
+        assert!(save_change(&mut conn, &rate_change(&d.plan.id, "", "8", ""), "2025-12-20", 3).is_err());
     }
 
     #[test]

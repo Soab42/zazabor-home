@@ -3,6 +3,7 @@ import { normalizeAppearance, type Appearance } from "./appearance";
 import { normalizeSettings, type SlideshowSettings } from "./modules/gallery/slideshow/settings";
 import type { SortMode } from "./modules/gallery/library/model";
 import { MODULE_IDS, type ModuleId } from "./shell/module";
+import { normalizeOrder } from "./shell/order";
 import { tellOthers } from "./shell/windows";
 
 export type FilesView = "icon" | "list" | "column" | "gallery";
@@ -80,6 +81,10 @@ export interface Config {
   appearance: Appearance;
   /** Which features are on (Settings → Features). At least one stays on. */
   features: Record<ModuleId, boolean>;
+  /** The sidebar (rail): wide with names, and the order of its sections (src/shell/order.ts). */
+  rail: RailSettings;
+  /** Each enabled section is also an app of its own in the desktop's app menu (zazabor-<section>.desktop). */
+  sectionApps: boolean;
   /** The module shown last, reopened at launch. */
   module: ModuleId;
   /** The first-run wizard has been completed. */
@@ -94,9 +99,22 @@ export interface Config {
   apps: AppsSettings;
   mail: MailSettings;
   phone: PhoneSettings;
+  tv: TvSettings;
   studio: StudioSettings;
   guide: GuideSettings;
   updates: UpdateSettings;
+}
+
+/** The sidebar of sections. */
+export interface RailSettings {
+  /** Shows each section's name beside its icon (otherwise icons only). */
+  expanded: boolean;
+  /** Section ids in the order the user chose; sections not listed (new ones) come last. */
+  order: ModuleId[];
+}
+
+function normalizeRail(raw: Partial<RailSettings> | undefined): RailSettings {
+  return { expanded: raw?.expanded === true, order: normalizeOrder(raw?.order, MODULE_IDS) as ModuleId[] };
 }
 
 /** Updates (src/shell/updates.ts). */
@@ -160,6 +178,10 @@ export interface PhoneSettings {
   clip: boolean;
   /** The phone the section shows (its phoneId); empty: the first one. */
   active: string;
+  /** How the Files tab lays out a folder. */
+  filesView?: "list" | "grid";
+  /** The sidebar is folded to a slim strip of icons. */
+  sideFolded?: boolean;
 }
 
 function normalizePhone(raw: Partial<PhoneSettings> | undefined): PhoneSettings {
@@ -171,7 +193,40 @@ function normalizePhone(raw: Partial<PhoneSettings> | undefined): PhoneSettings 
     mirrorNotifs: raw?.mirrorNotifs !== false,
     clip: raw?.clip === true,
     active: typeof raw?.active === "string" && /^[0-9a-f]{0,64}$/i.test(raw.active) ? raw.active : "",
+    filesView: raw?.filesView === "grid" ? "grid" : "list",
+    sideFolded: raw?.sideFolded === true,
   };
+}
+
+/** The TV section (src/modules/tv): where the movie servers are, and the live playlists. */
+export interface TvSettings {
+  /** Front pages of DhakaFlix servers; their category links are found again whenever the address changes. */
+  sources: { id: string; url: string }[];
+  /** The user's on/off choice per category URL (the others follow the section's default). */
+  overrides: Record<string, boolean>;
+  /** M3U / M3U8 playlists for Live TV: a URL or a file path. Nothing is added until the user does so. */
+  playlists: { id: string; name: string; url: string }[];
+  /** Where downloads go on the PC; empty is ~/Downloads/Zazabor TV. */
+  downloadDir: string;
+  /** Zazabor TV on a phone: download only on Wi-Fi (default: any network; BDIX is usually Wi-Fi or the ISP). */
+  wifiOnly: boolean;
+}
+
+export const DEFAULT_TV_SOURCE = "http://172.16.50.14";
+
+function normalizeTv(raw: Partial<TvSettings> | undefined): TvSettings {
+  const text = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+  const sources = Array.isArray(raw?.sources)
+    ? raw.sources.map((s) => ({ id: text(s?.id, 40), url: text(s?.url, 300) })).filter((s) => s.id && s.url).slice(0, 12)
+    : [{ id: "dhakaflix", url: DEFAULT_TV_SOURCE }];
+  const overrides: Record<string, boolean> = {};
+  if (raw?.overrides && typeof raw.overrides === "object") {
+    for (const [url, on] of Object.entries(raw.overrides)) if (typeof on === "boolean" && url.length < 400) overrides[url] = on;
+  }
+  const playlists = Array.isArray(raw?.playlists)
+    ? raw.playlists.map((p) => ({ id: text(p?.id, 40), name: text(p?.name, 80), url: text(p?.url, 4096) })).filter((p) => p.id && p.url).slice(0, 24)
+    : [];
+  return { sources, overrides, playlists, downloadDir: text(raw?.downloadDir, 1024), wifiOnly: raw?.wifiOnly === true };
 }
 
 /** The Apps section (src/modules/apps). */
@@ -395,6 +450,8 @@ const DEFAULTS: Config = {
   slideshow: normalizeSettings(undefined),
   appearance: normalizeAppearance(undefined),
   features: normalizeFeatures(undefined),
+  rail: normalizeRail(undefined),
+  sectionApps: true,
   module: "files",
   onboarded: false,
   files: DEFAULT_FILES,
@@ -407,6 +464,7 @@ const DEFAULTS: Config = {
   apps: normalizeApps(undefined),
   mail: normalizeMail(undefined),
   phone: normalizePhone(undefined),
+  tv: normalizeTv(undefined),
   studio: structuredClone(DEFAULT_STUDIO),
   guide: { last: null },
   updates: { auto: true, skipped: null },
@@ -437,6 +495,8 @@ export function parseConfig(raw: string): Config {
     slideshow: normalizeSettings(parsed.slideshow),
     appearance: normalizeAppearance(parsed.appearance),
     features: normalizeFeatures(parsed.features),
+    rail: normalizeRail(parsed.rail),
+    sectionApps: parsed.sectionApps !== false,
     module: MODULE_IDS.includes(parsed.module as ModuleId) ? (parsed.module as ModuleId) : "files",
     onboarded: parsed.onboarded === true,
     files: normalizeFiles(parsed.files),
@@ -449,6 +509,7 @@ export function parseConfig(raw: string): Config {
     apps: normalizeApps(parsed.apps),
     mail: normalizeMail(parsed.mail),
     phone: normalizePhone(parsed.phone),
+    tv: normalizeTv(parsed.tv),
     studio: normalizeStudio(parsed.studio),
     guide: normalizeGuide(parsed.guide),
     updates: normalizeUpdates(parsed.updates),

@@ -12,6 +12,7 @@ use super::dates;
 use super::db::{self, db_err, valid_date, Result};
 use super::money;
 use super::plans::{write_part, Part};
+use super::rates::{self, RateChange, Rates};
 use crate::notes::new_id;
 
 pub const PAYOUTS: [&str; 5] = ["monthly", "quarterly", "halfyearly", "yearly", "maturity"];
@@ -26,6 +27,10 @@ pub struct Fdr {
     pub currency: String,
     pub principal_minor: i64,
     pub rate_bp: i64,
+    /// The yearly rate in effect today (after any rate change).
+    pub rate_now_bp: i64,
+    /// Changes of rate from a day on, in date order.
+    pub changes: Vec<RateChange>,
     pub months: i64,
     pub start_date: String,
     /// One of `PAYOUTS`.
@@ -126,6 +131,8 @@ struct Stored {
     funded_transfer: Option<String>,
     auto_post: bool,
     next_no: i64,
+    /// The rate as it goes: `rate_bp`, then the changes.
+    rates: Rates,
 }
 
 const SELECT: &str = "SELECT id, account_id, principal_minor, rate_bp, months, start_date, payout, tax_bp, interest_to, funded_from, funded_transfer, auto_post, next_no FROM fdrs";
@@ -145,17 +152,25 @@ fn stored_row(r: &Row) -> rusqlite::Result<Stored> {
         funded_transfer: r.get(10)?,
         auto_post: r.get(11)?,
         next_no: r.get(12)?,
+        rates: Rates::new(r.get(3)?, Vec::new()),
     })
 }
 
+/// A stored FDR with its rate changes read in.
+fn with_changes(conn: &Connection, mut s: Stored) -> Result<Stored> {
+    s.rates.changes = rates::list(conn, "fdr_id", &s.id)?;
+    Ok(s)
+}
+
 fn stored(conn: &Connection, id: &str) -> Result<Stored> {
-    conn.query_row(&format!("{SELECT} WHERE id = ?1"), [id], stored_row).optional().map_err(db_err)?.ok_or_else(|| "That FDR no longer exists.".into())
+    let s = conn.query_row(&format!("{SELECT} WHERE id = ?1"), [id], stored_row).optional().map_err(db_err)?.ok_or("That FDR no longer exists.")?;
+    with_changes(conn, s)
 }
 
 fn all_stored(conn: &Connection) -> Result<Vec<Stored>> {
     let mut stmt = conn.prepare(&format!("{SELECT} ORDER BY created")).map_err(db_err)?;
-    let rows = stmt.query_map([], stored_row).map_err(db_err)?;
-    rows.collect::<std::result::Result<_, _>>().map_err(db_err)
+    let rows: Vec<Stored> = stmt.query_map([], stored_row).map_err(db_err)?.collect::<std::result::Result<_, _>>().map_err(db_err)?;
+    rows.into_iter().map(|s| with_changes(conn, s)).collect()
 }
 
 fn period(payout: &str, months: i64) -> i64 {
@@ -183,9 +198,15 @@ fn schedule(s: &Stored) -> Vec<(i64, String, i64, i64, i64, i64)> {
         .enumerate()
         .map(|(i, end)| {
             let length = end - last;
+            let from = last;
             last = *end;
             let base = if stays { value } else { s.principal };
-            let gross = (base as f64 * s.rate_bp as f64 / 10_000.0 * length as f64 / 12.0).round() as i64;
+            // Each month of the period at the rate in effect when it starts.
+            let gross = if s.rates.changes.is_empty() {
+                (base as f64 * s.rate_bp as f64 / 10_000.0 * length as f64 / 12.0).round() as i64
+            } else {
+                (from..*end).map(|m| base as f64 * s.rates.on(&dates::in_month(&s.start_date, m, day)) as f64 / 10_000.0 / 12.0).sum::<f64>().round() as i64
+            };
             let tax = (gross as f64 * s.tax_bp as f64 / 10_000.0).round() as i64;
             let net = gross - tax;
             if stays {
@@ -234,6 +255,8 @@ fn build(conn: &Connection, s: &Stored, account: &db::Account, today: &str) -> R
         currency: account.currency.clone(),
         principal_minor: s.principal,
         rate_bp: s.rate_bp,
+        rate_now_bp: s.rates.on(today),
+        changes: s.rates.changes.clone(),
         months: s.months,
         start_date: s.start_date.clone(),
         payout: s.payout.clone(),
@@ -465,6 +488,27 @@ pub fn after_delete(conn: &mut Connection, now: i64) -> Result<()> {
     Ok(())
 }
 
+/// Adds or changes a rate change on an FDR. Interest already received stays as it was posted.
+pub fn save_change(conn: &mut Connection, input: &rates::RateChangeInput, today: &str) -> Result<FdrDetail> {
+    let id = input.fdr_id.clone().ok_or("Pick the FDR it's for.")?;
+    let s = stored(conn, &id)?;
+    let account = db::accounts(conn)?.into_iter().find(|a| a.id == s.account_id).ok_or("That account no longer exists.")?;
+    let checked = rates::check(input, &account.currency)?;
+    if let Some(change) = input.id.as_deref() {
+        if rates::owner(conn, change)?.1.as_deref() != Some(id.as_str()) {
+            return Err("That rate change is on another FDR.".into());
+        }
+    }
+    rates::write(conn, input.id.as_deref(), &checked, &input.note, crate::notes::now())?;
+    detail(conn, &id, today)
+}
+
+/// Removes a rate change from an FDR.
+pub fn delete_change(conn: &mut Connection, change: &str, today: &str) -> Result<FdrDetail> {
+    let id = rates::delete(conn, change)?.1.ok_or("That rate change isn't on an FDR.")?;
+    detail(conn, &id, today)
+}
+
 /// Removes the FDR; what it posted stays as ordinary transactions, and its account with them.
 pub fn delete(conn: &mut Connection, id: &str) -> Result<()> {
     let s = stored(conn, id)?;
@@ -512,6 +556,21 @@ mod tests {
         assert_eq!((income.income_minor, income.spending_minor), (3 * 225_000, 0));
         let after = detail(&conn, &d.fdr.id, "2026-11-01").unwrap();
         assert_eq!((after.fdr.posted, after.fdr.received_minor, after.fdr.next_date.as_deref()), (3, 3 * 202_500, Some("2027-01-15")));
+    }
+
+    #[test]
+    fn a_rate_change_counts_from_its_month() {
+        let mut conn = fresh();
+        let bank = add_account(&conn, "Bank", "bank", "BDT", None);
+        let d = save(&mut conn, input(&bank, "quarterly", Some(&bank)), "2026-01-01", 1).unwrap();
+        let change = rates::RateChangeInput { id: None, plan_id: None, fdr_id: Some(d.fdr.id.clone()), from_date: d.rows[0].date.clone(), rate: "4.5".into(), payment: String::new(), note: String::new() };
+        let after = save_change(&mut conn, &change, "2026-01-01").unwrap();
+        // The first quarter keeps its rate; from the second on, half of it.
+        assert_eq!(after.rows[0].interest_minor, d.rows[0].interest_minor);
+        assert_eq!(after.rows[1].interest_minor * 2, d.rows[1].interest_minor);
+        assert_eq!(after.fdr.changes.len(), 1);
+        let change = rates::RateChangeInput { payment: "100".into(), ..change };
+        assert!(save_change(&mut conn, &change, "2026-01-01").is_err());
     }
 
     #[test]

@@ -8,6 +8,7 @@ import { accountOf, fmt, type Ctx } from "../ctx";
 import { dateKey, parseDate, plain, shortDate, symbolOf, todayKey } from "../format";
 import { chip, detailsEditor, detailsLine, swatches } from "../sheets";
 import { fdrCard, fdrSheet, fdrTable } from "./fdr";
+import { rateChangeSheet, rateChangesBlock, rateNowText, type RateOwner } from "./rates";
 import type { FdrDetail } from "../api";
 
 const percent = (bp: number) => `${(bp / 100).toLocaleString(undefined, { maximumFractionDigits: 2 })}%`;
@@ -71,7 +72,7 @@ export function plansView(ctx: Ctx) {
       onclick: () => void pick(p.id) },
       h("div", { class: "wl-account-top" },
         chip(loan ? "bank" : "target", p.color, 34),
-        h("div", { class: "wl-account-name" }, h("strong", null, p.name), h("span", null, `${loan ? "Loan" : "DPS"} · ${percent(p.rateBp)} · ${p.months} months`))),
+        h("div", { class: "wl-account-name" }, h("strong", null, p.name), h("span", null, `${loan ? "Loan" : "DPS"} · ${percent(p.rateNowBp)} · ${p.months} months`))),
       (() => {
         const a = accountOf(ctx, p.accountId);
         const line = a ? detailsLine(a) : "";
@@ -104,6 +105,7 @@ export function plansView(ctx: Ctx) {
     openMenu(x, y, [
       { label: "Edit…", icon: "pencil", action: () => planSheet(ctx, p, p.kind) },
       { label: "Add a payment…", icon: "plus", action: () => void withDetail(p, (d) => paymentSheet(ctx, d, null, null)) },
+      { label: "Rate change…", icon: "trendDown", action: () => rateChangeSheet(ctx, rateOwner(p), null) },
       { label: "Show its transactions", icon: "list", action: () => ctx.go("transactions", { accountId: p.accountId }) },
       "separator",
       { label: "Delete…", icon: "trash", danger: true, action: () => void remove(p) },
@@ -196,7 +198,7 @@ export function plansView(ctx: Ctx) {
         h("div", null,
           h("h3", null, `${p.name}: ${loan ? "repayment" : "deposit"} table`),
           h("p", { class: "wl-card-sub" }, [
-            loan ? `${fmt(ctx, p.amountMinor, p.currency)} at ${percent(p.rateBp)}, ${METHOD_LABEL[p.method]}` : `${fmt(ctx, p.amountMinor, p.currency)} a month at ${percent(p.rateBp)}`,
+            loan ? `${fmt(ctx, p.amountMinor, p.currency)} at ${rateNowText(p.rateBp, p.rateNowBp, p.changes)}, ${METHOD_LABEL[p.method]}` : `${fmt(ctx, p.amountMinor, p.currency)} a month at ${rateNowText(p.rateBp, p.rateNowBp, p.changes)}`,
             loan ? `lent ${shortDate(p.disburseDate)}${to ? ` into ${to.name}` : ""}` : null,
             `${shortDate(p.startDate)} to ${shortDate(p.endDate)}`,
             `paid from ${from?.name ?? "a missing account"}, ${p.autoPost ? "by itself on the day" : "when you add it"}`,
@@ -213,6 +215,7 @@ export function plansView(ctx: Ctx) {
         tile("Paid", `${p.paid} of ${p.installments}`, p.overdue ? `${p.overdue} due now` : p.nextDate ? `next ${shortDate(p.nextDate)}` : "all paid"),
         tile(loan ? "Still owed" : "Value now", fmt(ctx, p.outstandingMinor, p.currency),
           loan ? (p.unpaidInterestMinor ? `and ${fmt(ctx, p.unpaidInterestMinor, p.currency)} interest unpaid` : `${fmt(ctx, p.paidMinor, p.currency)} paid so far`) : `${fmt(ctx, p.paidMinor, p.currency)} deposited`)),
+      rateChangesBlock(ctx, rateOwner(p)),
       h("div", { class: "wl-table-scroll" },
         h("table", { class: "wl-table" },
           h("thead", null, h("tr", null, ...head.map((t, i) => h("th", { class: numeric.has(i) ? "num" : "" }, t)))),
@@ -271,6 +274,11 @@ export function plansView(ctx: Ctx) {
       selected = id;
     },
   };
+}
+
+/** A loan or DPS as its rate changes see it. */
+function rateOwner(p: Plan): RateOwner {
+  return { kind: p.kind, id: p.id, name: p.name, currency: p.currency, rateBp: p.rateBp, changes: p.changes };
 }
 
 async function attempt<T>(dialog: Dialog, run: () => Promise<T>): Promise<T | null> {

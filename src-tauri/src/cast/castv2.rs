@@ -267,7 +267,14 @@ fn serve(acceptor: &SslAcceptor, stream: TcpStream, generation: u64) -> Result<(
     stream.set_nonblocking(false).map_err(|e| e.to_string())?;
     stream.set_read_timeout(Some(Duration::from_secs(10))).map_err(|e| e.to_string())?;
     stream.set_write_timeout(Some(Duration::from_secs(10))).map_err(|e| e.to_string())?;
-    let mut tls = acceptor.accept(stream).map_err(|e| format!("handshake: {e}"))?;
+    // Where it stopped tells a phone that hung up on the certificate from one that never spoke TLS.
+    let mut tls = acceptor.accept(stream).map_err(|e| match &e {
+        openssl::ssl::HandshakeError::Failure(mid) | openssl::ssl::HandshakeError::WouldBlock(mid) => {
+            let ssl = mid.ssl();
+            format!("handshake from {peer} ({}, {}): {e}", ssl.state_string_long(), ssl.version_str())
+        }
+        _ => format!("handshake from {peer}: {e}"),
+    })?;
     tls.get_ref().set_read_timeout(Some(READ_TICK)).map_err(|e| e.to_string())?;
     let mut conn = Conn { peer, app: None, loaded: None, declined: false, senders: Vec::new() };
     let result = run(&mut conn, &mut tls, generation);
@@ -438,7 +445,9 @@ fn receiver_status(conn: &Conn, request_id: i64) -> Value {
 }
 
 fn current_volume() -> (f64, bool) {
+    eprintln!("DBG {:?} volume: reading the player", std::time::SystemTime::now());
     let state = crate::video::control::state();
+    eprintln!("DBG {:?} volume: read", std::time::SystemTime::now());
     let (volume, muted) = crate::video::control::volume(&state);
     (volume.min(1.0), muted)
 }
@@ -729,6 +738,31 @@ mod live {
         let played = crate::video::tests::play_for(&cast.url, 6);
         println!("player: {} frames; {}", played.frames, played.state);
         assert!(played.frames >= 25 && played.video_width > 0, "the player drew no picture: {}", played.state);
+    }
+
+    /// A real phone's VLC casts here: starts the whole receiver (Bonjour included) as "Zazabor test",
+    /// waits up to five minutes for a cast, plays it and says whether a picture came:
+    /// `cargo test --lib cast::castv2::live::a_phone -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn a_phone_casts_here() {
+        let info = super::super::start(super::super::Settings { name: "Zazabor test".into(), id: "7a0c1e52-zazabor-test".into() });
+        for s in &info.services {
+            println!("{}: port {} {}", s.label, s.port, s.error.as_deref().unwrap_or(""));
+        }
+        println!("Cast from VLC on the phone to \"Zazabor test\" now.");
+        let started = Instant::now();
+        let (url, audio_only) = loop {
+            if let Some(media) = super::super::testing::current_media() {
+                break media;
+            }
+            assert!(started.elapsed() < Duration::from_secs(300), "no cast came");
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        println!("the phone asked us to play {url} (sound only: {audio_only})");
+        let played = crate::video::tests::play_for(&url, 8);
+        println!("player: {} frames, picture {} wide; {}", played.frames, played.video_width, played.state);
+        super::super::stop_services();
     }
 
     /// VLC's "Audio only" casting setting (and VLC for Android playing a video as audio) sends

@@ -100,6 +100,9 @@ export interface Tx {
   importBatch: string | null;
   /** The DPS or loan it pays (changed in Loans & DPS). */
   planId: string | null;
+  /** In a list, the balance just after it: the account's when the list is one account's,
+   * else the total (base currency). Null when it moves no balance shown. */
+  balanceMinor?: number | null;
 }
 
 export interface Filter {
@@ -118,6 +121,9 @@ export interface TxPage {
   total: number;
   incomeMinor: number;
   spendingMinor: number;
+  /** The balance before the span starts and at its end. */
+  openingBalanceMinor: number;
+  closingBalanceMinor: number;
 }
 
 export interface TxInput {
@@ -228,6 +234,29 @@ export interface BillInput {
 }
 
 /** A DPS or a loan: an account with terms and the payments made on it. */
+/** From a day on, a new yearly rate, a new installment (a DPS: deposit), or both (`rates.rs`). */
+export interface RateChange {
+  id: string;
+  fromDate: string;
+  /** Hundredths of a percent; null: the rate stays. */
+  rateBp: number | null;
+  /** Null: the installment stays (a loan with a new rate: worked out again). */
+  paymentMinor: number | null;
+  note: string;
+}
+
+export interface RateChangeInput {
+  id: string | null;
+  planId: string | null;
+  fdrId: string | null;
+  fromDate: string;
+  /** Percent a year as typed; "" keeps it. */
+  rate: string;
+  /** As typed; "" keeps it. */
+  payment: string;
+  note: string;
+}
+
 export interface Plan {
   id: string;
   kind: "dps" | "loan";
@@ -244,6 +273,9 @@ export interface Plan {
   /** "daily": by the day on what's owed (as banks do); "reducing": by the month; "flat". */
   method: "daily" | "reducing" | "flat";
   paymentTyped: number | null;
+  /** The rate in effect today, after any change. */
+  rateNowBp: number;
+  changes: RateChange[];
   maturityTyped: number | null;
   paidBefore: number;
   payFrom: string;
@@ -344,6 +376,9 @@ export interface Fdr {
   currency: string;
   principalMinor: number;
   rateBp: number;
+  /** The rate in effect today, after any change. */
+  rateNowBp: number;
+  changes: RateChange[];
   months: number;
   startDate: string;
   payout: "monthly" | "quarterly" | "halfyearly" | "yearly" | "maturity";
@@ -664,6 +699,8 @@ export const walletApi = {
   receiveFdr: (id: string, no: number, date: string | null, today: string) => invoke<FdrDetail>("wallet_fdr_receive", { id, no, date, today }),
   deleteFdr: (id: string) => invoke<void>("wallet_fdr_delete", { id }),
   deletePayment: (id: string, today: string) => invoke<PlanDetail>("wallet_plan_payment_delete", { id, today }),
+  saveRateChange: (change: RateChangeInput, today: string) => invoke<void>("wallet_rate_change_save", { change, today }),
+  deleteRateChange: (id: string, today: string) => invoke<void>("wallet_rate_change_delete", { id, today }),
   receipts: (transactionId: string) => invoke<Receipt[]>("wallet_receipts", { transactionId }),
   attach: (transactionId: string, paths: string[]) => invoke<Receipt[]>("wallet_receipt_attach", { transactionId, paths }),
   removeReceipt: (id: string) => invoke<void>("wallet_receipt_remove", { id }),

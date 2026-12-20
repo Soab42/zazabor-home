@@ -49,6 +49,11 @@ class MainActivity : Activity() {
         private val RESTRICTED = setOf(
             Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS, Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_CALL_LOG,
         )
+        /**
+         * Prefs key prefix for "this permission's dialog was shown". "asked2_" because 0.4.0 also
+         * set "asked_" when restricted settings refused silently, which left texts stuck.
+         */
+        private const val ASKED = "asked2_"
         private val STORES = setOf("com.android.vending", "org.fdroid.fdroid", "com.xiaomi.market", "com.sec.android.app.samsungapps")
         /** `adb shell am start -n dev.soab.zazabor.cast/.MainActivity --es address 10.0.2.2:47212` */
         const val EXTRA_ADDRESS = "address"
@@ -158,9 +163,15 @@ class MainActivity : Activity() {
 
     // ---- mirroring ----
 
-    private fun mirrorTo(pc: Pc) {
+    private fun mirrorTo(pc: Pc, retry: Boolean = true) {
         if (MirrorState.status.active) {
-            Toast.makeText(this, "Already mirroring. Stop it first.", Toast.LENGTH_SHORT).show()
+            if (!retry) {
+                Toast.makeText(this, "Already mirroring. Stop it first.", Toast.LENGTH_SHORT).show()
+                return
+            }
+            // Asked again (the PC's window was closed, or it got stuck): start over instead of refusing.
+            MirrorService.stop(this)
+            window.decorView.postDelayed({ if (!isFinishing && !isDestroyed) mirrorTo(pc, retry = false) }, 1200)
             return
         }
         pending = pc
@@ -182,7 +193,14 @@ class MainActivity : Activity() {
             val blocked = permissions.indices.any { i ->
                 grantResults.getOrNull(i) != PackageManager.PERMISSION_GRANTED && permissions[i] in RESTRICTED
             }
-            if (blocked && restrictedSettings()) explainRestricted()
+            if (blocked && restrictedSettings()) {
+                // Android refused without showing a dialog: that wasn't the user saying no, so the
+                // next tap asks again instead of sending them to App Info.
+                val prefs = getSharedPreferences("link", MODE_PRIVATE).edit()
+                permissions.filter { it in RESTRICTED }.forEach { prefs.remove(ASKED + it) }
+                prefs.apply()
+                explainRestricted()
+            }
             renderChecklist()
             if (LinkPrefs(this).paired) LinkService.refresh(this)
             return
@@ -558,7 +576,7 @@ class MainActivity : Activity() {
                 R.color.warn, "Pairing with ${status.pc}…",
                 if (status.code != null) "Compare the code on both screens" else "Confirm the code on the PC",
             )
-            is LinkStatus.Linked -> Triple(R.color.good, "Linked to ${status.pc}", "Texts, calls, photos, files and notifications show on ${status.pc}.")
+            is LinkStatus.Linked -> Triple(R.color.good, if (status.internet) "Linked to ${status.pc} over the internet" else "Linked to ${status.pc}", "Texts, calls, photos, files and notifications show on ${status.pc}. Control ${status.pc} from here, or let it control this phone.")
             is LinkStatus.Problem -> Triple(R.color.bad, status.pc, status.detail)
         }
         linkDot.background = rounded(color(dot), dp(5).toFloat())
@@ -572,6 +590,13 @@ class MainActivity : Activity() {
                 linkButtons.addView(
                     if (status.repair) pill("Pair again", true) { pairAgain() } else pill("Try again", true) { LinkService.retry(this) },
                 )
+                linkButtons.addView(pill("Forget", false) { confirmForget() })
+            }
+            is LinkStatus.Linked -> {
+                linkButtons.addView(pill("Control the PC", true) {
+                    // A session left running behind another app comes back, rather than a second one.
+                    startActivity(Intent(this, RemoteActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+                })
                 linkButtons.addView(pill("Forget", false) { confirmForget() })
             }
             else -> linkButtons.addView(pill("Forget", false) { confirmForget() })
@@ -716,6 +741,7 @@ class MainActivity : Activity() {
         } else {
             add(runtime("All files", "Browse this phone's files from the PC", Manifest.permission.WRITE_EXTERNAL_STORAGE))
         }
+        add(Need("Let the PC control this phone", "Tap, swipe and type from the PC's window. Asks you every time", { RemoteInputService.enabled(this@MainActivity) }) { explainControl() })
         add(Need("Stay linked in the background", "Keeps the link while the screen is off", {
             getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
         }) { askBattery() })
@@ -789,7 +815,7 @@ class MainActivity : Activity() {
     /** One permission (or one dialog's group) at a time; after a "don't ask again", its settings page. */
     private fun requestOne(permissions: Array<String>) {
         val prefs = getSharedPreferences("link", MODE_PRIVATE)
-        val key = "asked_" + permissions[0]
+        val key = ASKED + permissions[0]
         if (prefs.getBoolean(key, false) && permissions.none { shouldShowRequestPermissionRationale(it) }) {
             Toast.makeText(this, "Allow it under Permissions", Toast.LENGTH_LONG).show()
             openAppSettings()
@@ -826,10 +852,36 @@ class MainActivity : Activity() {
             .setTitle("Android needs one more step")
             .setMessage(
                 "Android keeps texts, calls and notifications from apps installed from a browser.\n\n" +
-                    "On the next screen, tap ⋮ (top right) → Allow restricted settings, then come back and tap Allow again.",
+                    "On the next screen, tap ⋮ (top right) → Allow restricted settings, then come back and tap Allow again." +
+                    if (Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true)) {
+                        "\n\nXiaomi: if there's no ⋮, open Settings → Apps → Manage apps → Zazabor Link and look for ⋮ there. " +
+                            "Or plug the phone into the PC with USB debugging on and run:\n" +
+                            "adb shell appops set $packageName ACCESS_RESTRICTED_SETTINGS allow"
+                    } else {
+                        ""
+                    },
             )
             .setPositiveButton("Open App Info") { _, _ -> openAppSettings() }
             .setNegativeButton("Not Now", null)
+            .show()
+    }
+
+    /** Says what the accessibility service does before sending the user to turn it on. */
+    private fun explainControl() {
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Let the PC control this phone")
+            .setMessage(
+                "Zazabor Link uses Android's accessibility service so your paired PC can tap, swipe, press Back and Home and type on this phone, from the PC's window that shows this screen.\n\n" +
+                    "• Nothing happens until the PC asks and you say yes, each time (or “Always allow” for that PC).\n" +
+                    "• A red border and a notification with Stop stay visible while it is in use.\n" +
+                    "• It does not read your screen or what you type; it only sends the taps and text the PC asks for.\n" +
+                    "• Banking apps and password fields stay black and untouchable. That's Android's rule.\n\n" +
+                    "On the next screen, open “Zazabor Link remote control” and turn it on. If Android says the setting is restricted, open the app's info, tap ⋮ and “Allow restricted settings” first.",
+            )
+            .setPositiveButton("Open Accessibility settings") { _, _ ->
+                tryStart(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+            .setNegativeButton("Not now", null)
             .show()
     }
 

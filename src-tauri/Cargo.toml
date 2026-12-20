@@ -1,6 +1,6 @@
 [package]
 name = "zazabor"
-version = "0.2.6"
+version = "0.3.8"
 description = "Files, photos and video in one app"
 edition = "2021"
 
@@ -55,6 +55,8 @@ reqwest = { version = "=0.13.5", default-features = false, features = ["native-t
 tokio = { version = "=1.53.3", features = ["time"] }
 candle-core = "=0.11.0"
 candle-nn = "=0.11.0"
+# Meet notes (src/ai/llm): the small local LLM's tokenizer is built from the GGUF file by candle-core.
+tokenizers = { version = "0.22", default-features = false, features = ["onig"] }
 ureq = "=3.4.2"
 sha2 = "0.10"
 # Content library and updates (content.rs, update.rs): Ed25519 signatures with ring, which
@@ -80,9 +82,13 @@ ammonia = "=4.2.5"
 socket2 = { version = "0.5", features = ["all"] }
 if-addrs = "0.13"
 mdns-sd = "0.13"
+# Meet (src/meet): the meeting page's signalling runs over WebSockets on a plain TcpListener.
+tungstenite = "0.30"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = { version = "2.0", features = ["v2_40"] }
+# Messages panels: reads the strings the pages post (src/messages).
+javascriptcore-rs = "1.1"
 # Clipboard history (Win+V): GTK's clipboard and XTest's Ctrl+V. Both already come with Tauri.
 gtk = "0.18"
 x11-dl = "2.21"

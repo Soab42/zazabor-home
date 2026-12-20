@@ -25,6 +25,7 @@ const paths = {
   music: `<path d="M9 17.5V6l11-2v11.5"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="17.5" cy="15.5" r="2.5"/>`,
   volume: `<path d="M11 5.5L6.5 9H3.5v6h3l4.5 3.5z" fill="currentColor"/><path d="M15 9a4.5 4.5 0 0 1 0 6M17.8 6.2a8.5 8.5 0 0 1 0 11.6"/>`,
   mute: `<path d="M11 5.5L6.5 9H3.5v6h3l4.5 3.5z" fill="currentColor"/><path d="M16 9.5l5 5M21 9.5l-5 5"/>`,
+  mic: `<rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5"/>`,
   film: `<rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M7.5 4v16M16.5 4v16M3.5 8.5h4M3.5 15.5h4M16.5 8.5h4M16.5 15.5h4"/>`,
   image: `<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="9" cy="9.5" r="1.75"/><path d="M20.5 15.5l-5-5-9.5 9"/>`,
   sort: `<path d="M4 6.5h11M4 12h8M4 17.5h5M18 6v13M15 16l3 3 3-3"/>`,
@@ -50,6 +51,7 @@ const paths = {
   drive: `<rect x="3.5" y="13" width="17" height="6.5" rx="1.6"/><path d="M5.5 13l2-7.5h9l2 7.5"/><circle cx="16.5" cy="16.25" r=".9" fill="currentColor"/>`,
   usb: `<path d="M9 3.5h6v5H9z"/><rect x="7" y="8.5" width="10" height="12" rx="2"/><path d="M10.5 5.5v1M13.5 5.5v1"/>`,
   phone: `<rect x="7" y="3" width="10" height="18" rx="2.2"/><path d="M11 17.5h2"/>`,
+  tv: `<rect x="3" y="5" width="18" height="12.5" rx="2.4"/><path d="M8.5 20.5h7M12 17.5v3"/>`,
   network: `<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.3 3.8 5.2 3.8 8.5s-1.3 6.2-3.8 8.5c-2.5-2.3-3.8-5.2-3.8-8.5S9.5 5.8 12 3.5z"/>`,
   server: `<rect x="4" y="4.5" width="16" height="6.5" rx="1.5"/><rect x="4" y="13" width="16" height="6.5" rx="1.5"/><path d="M7.5 7.75h.01M7.5 16.25h.01"/>`,
   eject: `<path d="M12 5l7 8H5z"/><path d="M5 18.5h14"/>`,
@@ -330,6 +332,11 @@ const paths = {
 } as const;
 
 export type IconName = keyof typeof paths;
+
+/** An icon's inner SVG markup (24x24, stroke icons), for files that aren't made by the DOM. */
+export function iconMarkup(name: IconName): string {
+  return paths[name];
+}
 
 export function icon(name: IconName, size = 18): SVGSVGElement {
   const template = document.createElement("template");

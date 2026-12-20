@@ -30,13 +30,15 @@ export interface PairRequest {
   code: string;
 }
 
-export type Cap = "sms" | "calls" | "contacts" | "notifications" | "files" | "photos" | "clipboard" | "mirror";
+export type Cap = "sms" | "calls" | "contacts" | "notifications" | "files" | "photos" | "clipboard" | "mirror" | "remote" | "control";
 
 export interface Phone {
   phoneId: string;
   name: string;
   model: string;
   connected: boolean;
+  /** Connected through the internet path, not the local network. */
+  internet: boolean;
   lastSeen: number;
   battery: number | null;
   charging: boolean;
@@ -259,6 +261,8 @@ export const phoneApi = {
   notifDismiss: (phoneId: string, key: string) => call<void>("phone_notif_dismiss", { phoneId, key }),
   notifAction: (phoneId: string, key: string, action: number, text?: string) => call<void>("phone_notif_action", { phoneId, key, action, text: text ?? null }),
   photos: (phoneId: string, offset: number, limit: number) => call<Photo[]>("phone_photos", { phoneId, offset, limit }),
+  /** One photo (or a video's frame) at up to `max` px, as a data: URL; null when the phone can't. */
+  photoView: (phoneId: string, uri: string, max: number) => call<string | null>("phone_photo_view", { phoneId, uri, max }),
   files: (phoneId: string, path: string) => call<Entry[]>("phone_files", { phoneId, path }),
   download: (phoneId: string, paths: string[], dest?: string) => call<number[]>("phone_download", { phoneId, paths, dest: dest || null }),
   upload: (phoneId: string, paths: string[], dir?: string) => call<number[]>("phone_upload", { phoneId, paths, dir: dir || null }),
@@ -268,6 +272,16 @@ export const phoneApi = {
   ring: (phoneId: string) => call<void>("phone_ring", { phoneId }),
   mirror: (phoneId: string) => call<void>("phone_mirror", { phoneId }),
   clipShare: (phoneId: string, on: boolean) => call<void>("phone_clip_share", { phoneId, on }),
+
+  // Remote control (docs/plans/remote.md)
+  remoteSettings: () => call<RemoteSettings>("remote_settings"),
+  remoteSetSettings: (settings: RemoteSettings) => call<RemoteSettings>("remote_set_settings", { settings }),
+  remoteInternetStatus: () => call<RemoteInternetStatus>("remote_internet_status"),
+  remoteInternetTest: () => call<{ ok: boolean; message: string }>("remote_internet_test"),
+  /** Asks the phone for control of its screen (its user answers on the phone). */
+  controlStart: (phoneId: string) => call<void>("phone_control_start", { phoneId }),
+  control: (phoneId: string, action: ControlAction) => call<void>("phone_control", { phoneId, action }),
+  controlStop: (phoneId: string) => call<void>("phone_control_stop", { phoneId }),
 
   // Bluetooth calls
   btState: () => call<BtState>("phone_bt_state"),
@@ -342,3 +356,39 @@ export function duration(seconds: number): string {
   const ss = String(s % 60).padStart(2, "0");
   return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
 }
+
+/** Settings → Phone → Remote control: phones seeing and controlling this PC. */
+export interface RemoteSettings {
+  enabled: boolean;
+  /** Phones (their ids) that may start a session without asking. */
+  always: string[];
+  viewOnly: boolean;
+  encoder: "x264" | "vaapi";
+  /** Phones reach this PC from any network through `internetHost` (Meet's named tunnel). */
+  internet: boolean;
+  internetHost: string;
+  /** Phones may see the camera and hear the microphone. */
+  media: boolean;
+}
+
+/** The internet path's tunnel, for Settings. */
+export interface RemoteInternetStatus {
+  on: boolean;
+  tunnel: { state: "off" | "starting" | "on" | "error"; url: string | null; error: string | null };
+  /** What the tunnel's public hostname points at: http://localhost:47214. */
+  service: string;
+  meetHost: string;
+  hasToken: boolean;
+  /** Why it isn't running although it's switched on. */
+  problem: string | null;
+}
+
+/** One thing the mirror window asks the phone to do (positions are fractions of its screen). */
+export type ControlAction =
+  | { k: "tap" | "long"; x: number; y: number }
+  | { k: "swipe"; p: [number, number][]; ms: number }
+  | { k: "scroll"; x: number; y: number; dx: number; dy: number }
+  | { k: "global"; a: "back" | "home" | "recents" | "notifications" | "quick" | "lock" | "screenshot" | "power" }
+  | { k: "text"; s: string }
+  | { k: "key"; key: "enter" | "del" | "left" | "right" | "up" | "down" }
+  | { k: "volume"; d: "up" | "down" | "mute" };

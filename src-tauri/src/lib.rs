@@ -1,3 +1,5 @@
+mod ai;
+mod alerts;
 mod awake;
 mod background;
 mod brand;
@@ -14,25 +16,32 @@ mod git;
 mod imaging;
 mod lock;
 mod mail;
+mod meet;
+mod messages;
 mod migrate;
 mod music;
 mod notes;
 mod office;
+mod phoneapps;
 mod phonelink;
+mod remote;
 mod photo;
 mod programs;
 mod protocol;
 mod motion;
 mod recorder;
 mod scan;
+mod sections;
 mod signing;
 mod statements;
 mod term;
 mod time;
+mod tv;
 mod update;
 mod video;
 mod videoedit;
 mod wallet;
+mod window_aspect;
 
 use std::path::{Path, PathBuf};
 use tauri::Manager;
@@ -210,9 +219,10 @@ static PENDING_PATH: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(No
 
 /// The file or folder on this launch's command line, as an absolute path.
 fn launch_arg() -> Option<String> {
+    let section = sections::requested();
     std::env::args()
         .skip(1)
-        .filter(|a| !a.starts_with('-'))
+        .filter(|a| !a.starts_with('-') && section.as_deref() != Some(a.as_str()))
         .map(PathBuf::from)
         .find(|p| p.exists())
         .and_then(|p| std::fs::canonicalize(&p).ok().or(Some(p)))
@@ -291,8 +301,11 @@ async fn open_window(
     module: String,
     path: Option<String>,
     siblings: Option<Vec<String>>,
+    shape: Option<String>,
+    title: Option<String>,
+    phone_id: Option<String>,
 ) -> Result<(), String> {
-    new_window(&app, &module, path, siblings)
+    new_window_shaped(&app, &module, path, siblings, shape.as_deref(), title, phone_id)
 }
 
 /// See `open_window`.
@@ -302,14 +315,48 @@ pub(crate) fn new_window(
     path: Option<String>,
     siblings: Option<Vec<String>>,
 ) -> Result<(), String> {
+    new_window_shaped(app, module, path, siblings, None, None, None)
+}
+
+/// The size of a phone-screen window (`shape` "phone"): portrait, as tall as the monitor allows
+/// (at most 860), freely resizable down to a small one.
+fn phone_window_size(app: &tauri::AppHandle) -> (f64, f64) {
+    let monitor_height = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map(|m| m.size().height as f64 / m.scale_factor())
+        .unwrap_or(1080.0);
+    let height = (monitor_height * 0.82).clamp(420.0, 860.0).round();
+    ((height * 0.49).round().max(240.0), height)
+}
+
+/// `new_window` with a `shape`: "phone" is a small portrait window for a phone's screen (only the
+/// picture; the page sizes and keeps its shape). Anything else is the usual window. `title`
+/// replaces "Zazabor Home".
+pub(crate) fn new_window_shaped(
+    app: &tauri::AppHandle,
+    module: &str,
+    path: Option<String>,
+    siblings: Option<Vec<String>>,
+    shape: Option<&str>,
+    title: Option<String>,
+    phone_id: Option<String>,
+) -> Result<(), String> {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(2);
     let label = format!("window-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-    let start = serde_json::json!({ "module": module, "path": path, "siblings": siblings });
+    let start = serde_json::json!({ "module": module, "path": path, "siblings": siblings, "shape": shape, "phoneId": phone_id });
+    let phone = shape == Some("phone");
+    let ((width, height), (min_width, min_height)) = if phone {
+        (phone_window_size(app), (240.0, 420.0))
+    } else {
+        ((1280.0, 820.0), (860.0, 560.0))
+    };
     let window = tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::App("index.html".into()))
         .on_navigation(stays_in_app)
-        .title("Zazabor Home")
-        .inner_size(1280.0, 820.0)
-        .min_inner_size(860.0, 560.0)
+        .title(title.as_deref().unwrap_or("Zazabor Home"))
+        .inner_size(width, height)
+        .min_inner_size(min_width, min_height)
         .background_color(tauri::webview::Color(0x0e, 0x0f, 0x11, 0xff))
         .initialization_script(format!("window.__ZAZABOR_WINDOW__ = {start};"))
         .build()
@@ -346,7 +393,12 @@ pub fn run() {
         notes::quick::forward_quit();
         return;
     }
-    if notes::quick::requested() {
+    if let Some(section) = sections::requested() {
+        // `--open <section>` (the section apps in the app menu): a window on it, here or in the running one.
+        if notes::quick::forward_open(&section) {
+            return;
+        }
+    } else if notes::quick::requested() {
         if notes::quick::forward() {
             return;
         }
@@ -389,7 +441,14 @@ pub fn run() {
             recorder::init(&app.path().app_data_dir()?);
             cast::init(app.handle().clone(), app.path().app_data_dir()?);
             phonelink::init(app.handle().clone(), app.path().app_data_dir()?);
+            meet::init(app.handle().clone(), app.path().app_data_dir()?);
+            messages::init(app.handle().clone(), app.path().app_data_dir()?);
+            tv::init(app.handle().clone(), app.path().app_data_dir()?, app.path().app_cache_dir()?);
             phonelink::hfp::init(app.handle().clone());
+            remote::init(app.handle().clone(), app.path().app_data_dir()?);
+            // The alerts window (calls and messages in the corner of the screen) exists whenever
+            // Zazabor runs, the background mode included.
+            alerts::init(app.handle().clone(), app.path().app_data_dir()?);
             // A quick note (`--new-note`) starts with only the note, the clipboard (`--clipboard`)
             // with only the Win+V popup, `--background` with no window at all; otherwise the main
             // window.
@@ -397,6 +456,8 @@ pub fn run() {
                 clipboard::popup::show(app.handle())?;
             } else if notes::quick::record_requested() {
                 recorder::show_window(app.handle())?;
+            } else if let Some(section) = sections::requested() {
+                new_window(app.handle(), &section, None, None)?;
             } else if notes::quick::requested() {
                 notes::quick::new_note(app.handle());
             } else if !background::requested() {
@@ -410,6 +471,13 @@ pub fn run() {
                 video::window_closed(window.label());
                 term::window_closed(window.label());
                 awake::window_closed(window.label());
+                // The alerts window never ends Zazabor's life: without any other window, and not in
+                // the background mode, Zazabor exits as it did before that window existed.
+                let label = window.label();
+                let app = window.app_handle();
+                if label != alerts::LABEL && !remote::ui::is_ui(label) && !background::keep_running() && !app.webview_windows().keys().any(|l| l != label && l != alerts::LABEL && !remote::ui::is_ui(l)) {
+                    app.exit(0);
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -452,6 +520,7 @@ pub fn run() {
             programs::programs_dry_run,
             feedback::system_details,
             defaults::defaults_set,
+            sections::sections_sync,
             content::content_catalog,
             content::content_fetch,
             content::content_read,
@@ -548,6 +617,8 @@ pub fn run() {
             wallet::wallet_fdr_receive,
             wallet::wallet_fdr_delete,
             wallet::wallet_plan_payment_delete,
+            wallet::wallet_rate_change_save,
+            wallet::wallet_rate_change_delete,
             wallet::wallet_receipts,
             wallet::wallet_receipt_attach,
             wallet::wallet_receipt_remove,
@@ -567,6 +638,9 @@ pub fn run() {
             wallet::wallet_earnings_post,
             wallet::wallet_sync_info,
             wallet::wallet_sync_invite,
+            phoneapps::qr_svg,
+            window_aspect::window_aspect,
+            phoneapps::phone_apps_info,
             wallet::wallet_sync_cancel_invite,
             wallet::wallet_sync_join,
             wallet::wallet_sync_now,
@@ -786,6 +860,7 @@ pub fn run() {
             phonelink::phone_notif_dismiss,
             phonelink::phone_notif_action,
             phonelink::phone_photos,
+            phonelink::phone_photo_view,
             phonelink::phone_files,
             phonelink::phone_download,
             phonelink::phone_upload,
@@ -796,6 +871,17 @@ pub fn run() {
             phonelink::phone_mirror,
             phonelink::phone_clip_share,
             phonelink::phone_link_call,
+            remote::remote_settings,
+            remote::remote_set_settings,
+            remote::remote_internet_status,
+            remote::remote_internet_test,
+            remote::remote_answer,
+            remote::remote_stop,
+            remote::remote_ui_state,
+            remote::remote_active,
+            remote::phone_control_start,
+            remote::phone_control,
+            remote::phone_control_stop,
             phonelink::phone_sms_read,
             phonelink::phone_set_pc_name,
             phonelink::hfp::phone_bt_state,
@@ -811,6 +897,97 @@ pub fn run() {
             phonelink::hfp::phone_call_audio,
             phonelink::hfp::phone_call_mute,
             phonelink::hfp::phone_call_volume,
+            meet::meet_state,
+            meet::meet_list,
+            meet::meet_create,
+            meet::meet_update,
+            meet::meet_delete,
+            meet::meet_join_url,
+            meet::meet_open,
+            meet::meet_invite,
+            meet::meet_end,
+            meet::meet_recordings,
+            meet::meet_recording_delete,
+            meet::meet_ai_settings,
+            meet::meet_ai_set_settings,
+            meet::meet_ai_status,
+            meet::meet_ai_models,
+            meet::meet_ai_model_download,
+            meet::meet_ai_model_cancel,
+            meet::meet_ai_model_remove,
+            meet::meet_ai_run,
+            meet::meet_ai_cancel,
+            meet::meet_ai_off,
+            meet::meet_ai_cloud_state,
+            meet::meet_ai_cloud_key_set,
+            meet::meet_ai_cloud_key_clear,
+            meet::meet_ai_cloud_test,
+            meet::meet_transcript,
+            meet::meet_notes,
+            meet::meet_notes_save,
+            meet::meet_tunnel,
+            meet::meet_settings,
+            meet::meet_domain,
+            meet::meet_domain_test,
+            messages::msg_state,
+            messages::msg_add,
+            messages::msg_update,
+            messages::msg_reorder,
+            messages::msg_remove,
+            messages::msg_show,
+            messages::msg_hide,
+            messages::msg_rect,
+            messages::msg_reload,
+            messages::msg_hibernate,
+            messages::msg_open_external,
+            messages::msg_open_browser_window,
+            messages::msg_browser_name,
+            messages::msg_snapshot,
+            messages::msg_settings,
+            messages::msg_data_size,
+            messages::msg_clear_data,
+            messages::msg_start,
+            alerts::alerts_state,
+            alerts::alerts_ready,
+            alerts::alerts_resize,
+            alerts::alerts_hover,
+            alerts::alerts_dismiss,
+            alerts::alerts_answer,
+            alerts::alerts_decline,
+            alerts::alerts_reply,
+            alerts::alerts_call_message,
+            alerts::alerts_call,
+            alerts::alerts_read,
+            alerts::alerts_open,
+            alerts::alerts_hotkey,
+            alerts::alerts_settings,
+            alerts::alerts_set_settings,
+            tv::tv_discover,
+            tv::tv_state,
+            tv::tv_start,
+            tv::tv_resolve,
+            tv::tv_episodes,
+            tv::tv_home,
+            tv::tv_items,
+            tv::tv_played,
+            tv::tv_mark,
+            tv::tv_by_urls,
+            tv::download::tv_dl_dir,
+            tv::download::tv_dl_add,
+            tv::download::tv_dl_list,
+            tv::download::tv_dl_pause,
+            tv::download::tv_dl_resume,
+            tv::download::tv_dl_remove,
+            tv::external::tv_vlc_available,
+            tv::external::tv_open_vlc,
+            tv::tv_cache_info,
+            tv::tv_clear_cache,
+            tv::tv_live_refresh,
+            tv::tv_live_channels,
+            tv::tv_live_fav,
+            tv::tv_live_watched,
+            tv::tv_live_logo,
+            tv::tv_live_probe,
             // file operations
             fs::fs_copy,
             fs::fs_move,

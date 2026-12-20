@@ -56,6 +56,8 @@ class LinkService : Service() {
         const val ACTION_REFRESH = "dev.soab.zazabor.cast.link.REFRESH"
         const val ACTION_STOP_RING = "dev.soab.zazabor.cast.link.STOP_RING"
         const val ACTION_RETRY = "dev.soab.zazabor.cast.link.RETRY"
+        const val ACTION_CONTROL_ANSWER = "dev.soab.zazabor.cast.link.CONTROL_ANSWER"
+        const val ACTION_CONTROL_STOP = "dev.soab.zazabor.cast.link.CONTROL_STOP"
         const val EXTRA_HOST = "host"
         const val EXTRA_PORT = "port"
         const val EXTRA_NAME = "name"
@@ -67,6 +69,8 @@ class LinkService : Service() {
         private const val NOTIFY_PAIR = 12
         const val NOTIFY_MIRROR = 13
         private const val NOTIFY_RING = 14
+        private const val NOTIFY_CONTROL = 15
+        private const val NOTIFY_CONTROL_ASK = 16
         private val BACKOFF_S = intArrayOf(1, 2, 5, 10, 30)
 
         @Volatile
@@ -160,10 +164,41 @@ class LinkService : Service() {
                 if (PhotoLibrary.allowed(context)) add("photos")
                 if (LinkPrefs(context).clip) add("clipboard")
                 add("mirror")
+                // The PC can be seen and controlled from here (always), and can control this phone
+                // once the user turned the accessibility service on.
+                add("remote")
+                if (RemoteInputService.enabled(context)) add("control")
             }
         }
 
         val pcName: String? get() = instance?.linkedSession?.pcName
+
+        /**
+         * Where the remote channel dials: the linked PC's address and the key of the link. With
+         * `internet`, the link runs over the PC's internet address and the PC's answer to
+         * `remote.start` carries the `wss` address to dial instead.
+         */
+        class Endpoint(val host: String, val pcName: String, val linkKey: ByteArray, val internet: Boolean)
+
+        fun endpoint(context: Context): Endpoint? {
+            val service = instance ?: return null
+            if (service.linkedSession == null) return null
+            val internet = service.linkedViaInternet
+            val host = service.linkedHost ?: if (internet) "" else return null
+            val prefs = LinkPrefs(context)
+            val key = prefs.pcId?.let { prefs.key(it) } ?: return null
+            return Endpoint(host, prefs.pcName, key, internet)
+        }
+
+        /** Asks the PC something and waits for its answer (blocks: not on the main thread). */
+        fun request(msg: JSONObject, timeoutMs: Long = 20_000): JSONObject {
+            val service = instance ?: throw IOException("Not linked to a PC")
+            return service.askPc(msg, timeoutMs)
+        }
+
+        fun controlEnded(context: Context) {
+            instance?.cancelNotification(NOTIFY_CONTROL)
+        }
 
         private class MirrorRequest(val token: String, val pc: Pc, val at: Long)
 
@@ -210,6 +245,7 @@ class LinkService : Service() {
     @Volatile private var session: Session? = null
     @Volatile private var linkedSession: Session? = null
     @Volatile private var linkedHost: String? = null
+    @Volatile private var linkedViaInternet = false
     @Volatile private var blocked = false
     @Volatile private var quickRetry = false
     @Volatile private var sentCaps: List<String> = emptyList()
@@ -227,6 +263,9 @@ class LinkService : Service() {
     private val cancelled = ConcurrentHashMap.newKeySet<Int>()
     private val offered = ConcurrentHashMap<Int, CompletableFuture<Boolean>>()
     private val nextXfer = AtomicInteger(1)
+    private val asked = ConcurrentHashMap<Int, CompletableFuture<JSONObject>>()
+    private val nextRid = AtomicInteger(1000)
+    @Volatile private var controlChoice: CompletableFuture<String>? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -261,6 +300,8 @@ class LinkService : Service() {
             }
             ACTION_REFRESH -> refreshCaps()
             ACTION_STOP_RING -> Ringer.stop()
+            ACTION_CONTROL_ANSWER -> controlChoice?.complete(intent.getStringExtra(EXTRA_TEXT) ?: "deny")
+            ACTION_CONTROL_STOP -> Control.end(this, "Stopped on the phone", tellPc = true)
         }
         ensureLoop()
         poke()
@@ -334,30 +375,29 @@ class LinkService : Service() {
                 pause(60_000)
                 continue
             }
-            if (wifiNetworks.isEmpty()) {
-                setStatus(LinkStatus.Waiting(pc, "Waiting for Wi-Fi"))
-                pause(60_000)
-                continue
-            }
             val seen = found[pcId]
             val host = seen?.host ?: prefs.host
             val port = seen?.port ?: prefs.port
-            if (host == null) {
-                setStatus(LinkStatus.Waiting(pc, "Looking for $pc on this Wi-Fi…"))
-                pause(15_000)
+            val wss = prefs.wss
+            // Wi-Fi first; away from it (or when the PC isn't there), the PC's internet address.
+            val lanHost = host?.takeIf { wifiNetworks.isNotEmpty() }
+            if (lanHost == null && wss == null) {
+                if (wifiNetworks.isEmpty()) {
+                    setStatus(LinkStatus.Waiting(pc, "Waiting for Wi-Fi"))
+                    pause(60_000)
+                } else {
+                    setStatus(LinkStatus.Waiting(pc, "Looking for $pc on this Wi-Fi…"))
+                    pause(15_000)
+                }
                 continue
             }
             setStatus(LinkStatus.Waiting(pc, "Connecting…"))
             val started = SystemClock.elapsedRealtime()
             var problem: String? = null
             try {
-                val s = Link.handshake(open(host, port), Identity.info(this), false, prefs::key, null, { _, _, _ -> })
-                if (s.pcId != pcId) {
-                    s.close()
-                    throw IOException("A different PC answered at $host")
-                }
-                prefs.seen(s.pcName, host, port)
-                if (!runSession(s, host)) {
+                val (s, internet) = dialPc(lanHost, port, wss, pcId)
+                if (!internet && lanHost != null) prefs.seen(s.pcName, lanHost, port)
+                if (!runSession(s, if (internet) null else lanHost)) {
                     forgotUs(s.pcName)
                     continue
                 }
@@ -368,7 +408,7 @@ class LinkService : Service() {
                 problem = e.reason
             } catch (e: Exception) {
                 if (!running) break
-                problem = friendly(e, pc, host, port)
+                problem = friendly(e, pc, lanHost ?: host ?: "", port)
             }
             if (!running || pairRequest != null) continue
             if (SystemClock.elapsedRealtime() - started > 15_000) attempt = 0
@@ -383,6 +423,48 @@ class LinkService : Service() {
             setStatus(LinkStatus.Waiting(pc, (problem ?: "Disconnected") + ". Trying again in $delay s"))
             pause(delay * 1000L)
         }
+    }
+
+    /**
+     * Dials the paired PC: on the local network when there is a `host`, else (or when that
+     * fails) through its internet address. True with the session when it went over the internet.
+     */
+    private fun dialPc(host: String?, port: Int, wss: String?, pcId: String): Pair<Session, Boolean> {
+        if (host != null) {
+            try {
+                val s = Link.handshake(open(host, port), Identity.info(this), false, prefs::key, null, { _, _, _ -> })
+                if (s.pcId != pcId) {
+                    s.close()
+                    throw IOException("A different PC answered at $host")
+                }
+                return s to false
+            } catch (e: NeedsPairing) {
+                throw e
+            } catch (e: LinkRefused) {
+                throw e
+            } catch (e: Exception) {
+                if (wss == null || !running || pairRequest != null) throw e
+                Log.i(TAG, "not on the PC's network (${e.message}); trying its internet address")
+            }
+        }
+        val url = wss ?: throw IOException("No way to reach the PC")
+        setStatus(LinkStatus.Waiting(prefs.pcName, "Connecting over the internet…"))
+        val s = try {
+            val sock = WsSocket.open(url)
+            socket = sock
+            Link.handshake(sock, Identity.info(this), false, prefs::key, null, { _, _, _ -> })
+        } catch (e: NeedsPairing) {
+            throw e
+        } catch (e: LinkRefused) {
+            throw e
+        } catch (e: Exception) {
+            throw IOException(if (host == null) "Over the internet: ${e.message}" else "Not on ${prefs.pcName}'s network, and over the internet: ${e.message}", e)
+        }
+        if (s.pcId != pcId) {
+            s.close()
+            throw IOException("A different PC answered at ${java.net.URI(url).host}")
+        }
+        return s to true
     }
 
     private fun open(host: String, port: Int): Socket {
@@ -480,7 +562,7 @@ class LinkService : Service() {
     // ---- a live session ----
 
     /** Runs until the link drops. False when the PC closed it at once without a frame (it forgot us). */
-    private fun runSession(s: Session, host: String): Boolean {
+    private fun runSession(s: Session, host: String?): Boolean {
         session = s
         val started = SystemClock.elapsedRealtime()
         val framesBefore = s.framesReceived
@@ -488,8 +570,9 @@ class LinkService : Service() {
             sentCaps = caps(this)
             s.send(hello(sentCaps))
             linkedHost = host
+            linkedViaInternet = host == null
             linkedSession = s
-            setStatus(LinkStatus.Linked(s.pcName))
+            setStatus(LinkStatus.Linked(s.pcName, internet = host == null))
             events.post { startWatchers() }
             main.post { discovery?.stop() }
             s.run(::onMessage, ::onData)
@@ -499,11 +582,14 @@ class LinkService : Service() {
             linkedSession = null
             session = null
             linkedHost = null
+            linkedViaInternet = false
+            Control.end(this, "The link dropped", tellPc = false)
             events.post { stopWatchers() }
             abortTransfers()
             if (running) main.post { discovery?.start() }
         }
-        return !(s.framesReceived == framesBefore && SystemClock.elapsedRealtime() - started < 10_000 && running && pairRequest == null)
+        // (Over the internet a quick drop is the network's doing, not a PC that forgot this phone.)
+        return host == null || !(s.framesReceived == framesBefore && SystemClock.elapsedRealtime() - started < 10_000 && running && pairRequest == null)
     }
 
     private fun hello(caps: List<String>): JSONObject {
@@ -566,7 +652,11 @@ class LinkService : Service() {
             "file.reject" -> offered[msg.optInt("xfer")]?.complete(false)
             "file.end" -> endIncoming(s, msg.optInt("xfer"), msg.optString("sha256"))
             "xfer.cancel" -> cancelTransfer(msg.optInt("xfer"))
-            "re", "hello", "status" -> {}
+            "re" -> asked.remove(msg.optInt("rid"))?.complete(msg)
+            "hello", "status" -> {}
+            "net" -> prefs.wss = msg.optString("wss").takeIf { it.startsWith("wss://") }
+            "ctl" -> Control.handle(msg)
+            "control.stop" -> Control.end(this, "Stopped on the PC", tellPc = true)
             "clip" -> {
                 setClip(msg.optString("text"))
                 if (msg.has("rid")) answer(s, msg)
@@ -608,6 +698,7 @@ class LinkService : Service() {
                     msg.getString("key"), msg.getInt("action"), if (msg.isNull("text")) null else msg.optString("text"),
                 )
                 "photos.list" -> re.put("photos", PhotoLibrary.list(this, msg.optInt("offset", 0), msg.optInt("limit", 60)))
+                "photo.view" -> re.put("jpeg", PhotoLibrary.view(this, msg.getString("uri"), msg.optInt("max", 1600)) ?: JSONObject.NULL)
                 "files.list" -> re.put("entries", PhoneFiles.list(this, msg.optString("path", "")))
                 "files.get" -> {
                     val xfer = msg.getInt("xfer")
@@ -627,6 +718,7 @@ class LinkService : Service() {
                 "call.end" -> PhoneStatus.end(this)
                 "ring" -> ring()
                 "mirror.start" -> startMirror(msg)
+                "control.start" -> controlStart(msg)
                 "clip" -> {}
                 else -> throw IllegalArgumentException("Zazabor Link doesn't know “$t” (update the app)")
             }
@@ -641,6 +733,103 @@ class LinkService : Service() {
             after?.invoke()
         } catch (_: IOException) {
         }
+    }
+
+    // ---- the PC and the phone's screen ----
+
+    private fun askPc(msg: JSONObject, timeoutMs: Long): JSONObject {
+        val s = linkedSession ?: throw IOException("Not linked to a PC")
+        val rid = nextRid.getAndIncrement()
+        val answer = CompletableFuture<JSONObject>()
+        asked[rid] = answer
+        try {
+            s.send(msg.put("rid", rid))
+            val re = try {
+                answer.get(timeoutMs, TimeUnit.MILLISECONDS)
+            } catch (_: java.util.concurrent.TimeoutException) {
+                throw IOException("The PC didn't answer in time")
+            }
+            if (!re.optBoolean("ok")) throw IOException(re.optString("error", "The PC said no"))
+            return re
+        } finally {
+            asked.remove(rid)
+        }
+    }
+
+    /**
+     * `control.start`: the PC asks to drive this phone. Needs the accessibility service, and a yes
+     * from the user (a notification with Allow once / Always allow / Deny), unless this PC was
+     * always allowed. Then the red border and a notification with Stop stay up until it ends.
+     */
+    private fun controlStart(msg: JSONObject) {
+        val name = msg.optString("name", prefs.pcName).ifBlank { prefs.pcName }
+        if (!RemoteInputService.enabled(this)) {
+            throw NotAllowed("Turn on Zazabor Link in the phone's Settings → Accessibility first")
+        }
+        if (RemoteInputService.instance == null) {
+            // Switched on, but Android isn't running it (it stops it after the app was force-stopped
+            // or crashed, and doesn't start it again until the switch is flipped).
+            throw NotAllowed("On the phone, turn Zazabor Link off and on again in Settings → Accessibility: Android stopped it")
+        }
+        if (Control.active) throw NotAllowed("This phone is already being controlled")
+        val pcId = prefs.pcId ?: throw NotAllowed("Not paired")
+        var choice = if (prefs.controlAlways(pcId)) "once" else askControl(name)
+        if (choice == "always") prefs.setControlAlways(pcId, true)
+        if (choice == "deny") throw NotAllowed("Control was declined on the phone")
+        choice = "ok"
+        if (!Control.begin(name)) throw NotAllowed("The accessibility service isn't running")
+        main.post { controlNotification(name) }
+        LinkState.notice("$name is controlling this phone")
+    }
+
+    private fun askControl(name: String): String {
+        val answer = CompletableFuture<String>()
+        controlChoice = answer
+        fun action(choice: String, request: Int) = PendingIntent.getService(
+            this, request, Intent(this, LinkService::class.java).setAction(ACTION_CONTROL_ANSWER).putExtra(EXTRA_TEXT, choice),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        // Tapping the notification opens the prompt (not the app), and the prompt opens by itself:
+        // the accessibility service this needs lets the app start it from the background.
+        val prompt = PendingIntent.getActivity(
+            this, 24, Intent(this, ControlAskActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(ControlAskActivity.EXTRA_NAME, name),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        notify(
+            NOTIFY_CONTROL_ASK,
+            alert("$name wants to control this phone", "It can tap, swipe and type for you. A red border shows while it does.")
+                .setContentIntent(prompt)
+                .setAutoCancel(true)
+                .setTimeoutAfter(60_000)
+                .addAction(Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_link), "Allow once", action("once", 20)).build())
+                .addAction(Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_link), "Always allow", action("always", 21)).build())
+                .addAction(Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_stop), "Deny", action("deny", 22)).build())
+                .build(),
+        )
+        main.post { runCatching { ControlAskActivity.show(this, name) }.onFailure { Log.w(TAG, "couldn't show the control prompt", it) } }
+        return try {
+            answer.get(60, TimeUnit.SECONDS)
+        } catch (_: Exception) {
+            "deny"
+        } finally {
+            controlChoice = null
+            cancelNotification(NOTIFY_CONTROL_ASK)
+            ControlAskActivity.close()
+        }
+    }
+
+    private fun controlNotification(name: String) {
+        val stop = PendingIntent.getService(
+            this, 23, Intent(this, LinkService::class.java).setAction(ACTION_CONTROL_STOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        notify(
+            NOTIFY_CONTROL,
+            alert("Controlled from $name", "Tap Stop to take control back")
+                .setOngoing(true)
+                .setColor(0xFFE5484D.toInt())
+                .addAction(Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_stop), "Stop", stop).build())
+                .build(),
+        )
     }
 
     private fun errorText(e: Exception): String = when (e) {
@@ -817,7 +1006,7 @@ class LinkService : Service() {
      * PC's address. The screen gets only a one-time token; the target stays here.
      */
     private fun startMirror(msg: JSONObject) {
-        val host = linkedHost ?: throw IOException("Not linked")
+        val host = linkedHost ?: throw IOException(if (linkedViaInternet) "Mirroring needs the phone on the PC's network" else "Not linked")
         val pcId = prefs.pcId ?: throw IOException("Not paired")
         val port = msg.optInt("port", 0).takeIf { it in 1..65535 } ?: Zmir.DEFAULT_PORT
         val name = prefs.pcName
@@ -858,6 +1047,8 @@ class LinkService : Service() {
                 wifiNetworks += network
                 quickRetry = true
                 poke()
+                // Linked over the internet and now on Wi-Fi: if the PC is right here, switch to it.
+                if (linkedViaInternet) probeLan(network)
             }
 
             override fun onLost(network: Network) {
@@ -867,6 +1058,24 @@ class LinkService : Service() {
         }
         cm.registerNetworkCallback(NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), cb)
         networkCallback = cb
+    }
+
+    private fun probeLan(network: Network) {
+        val host = found[prefs.pcId]?.host ?: prefs.host ?: return
+        val port = found[prefs.pcId]?.port ?: prefs.port
+        thread(name = "link-lan-probe", isDaemon = true) {
+            try {
+                Socket().use {
+                    network.bindSocket(it)
+                    it.connect(java.net.InetSocketAddress(host, port), 2000)
+                }
+                if (linkedViaInternet) {
+                    Log.i(TAG, "the PC is on this Wi-Fi; moving the link off the internet")
+                    dropConnection()
+                }
+            } catch (_: Exception) {
+            }
+        }
     }
 
     // ---- notifications ----
@@ -911,7 +1120,7 @@ class LinkService : Service() {
     private fun linkNotification(s: LinkStatus): Notification {
         channels()
         val (title, text) = when (s) {
-            is LinkStatus.Linked -> "Linked to ${s.pc}" to "Texts, calls and notifications show on ${s.pc}"
+            is LinkStatus.Linked -> (if (s.internet) "Linked to ${s.pc} over the internet" else "Linked to ${s.pc}") to "Texts, calls and notifications show on ${s.pc}"
             is LinkStatus.Waiting -> "Zazabor Link" to s.detail
             is LinkStatus.Pairing -> "Pairing with ${s.pc}…" to "Compare the code on both screens"
             is LinkStatus.Problem -> "Zazabor Link" to s.detail

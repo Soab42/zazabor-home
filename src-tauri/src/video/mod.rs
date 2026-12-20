@@ -644,10 +644,18 @@ pub fn serve_frame(request: Request<Vec<u8>>, responder: UriSchemeResponder) {
         if crate::lock::is_locked() {
             return responder.respond(crate::protocol::error(StatusCode::FORBIDDEN, "locked"));
         }
-        let after = url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
-            .find(|(key, _)| key == "after")
-            .and_then(|(_, value)| value.parse().ok())
-            .unwrap_or(0);
+        let query: Vec<(String, String)> =
+            url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes()).into_owned().collect();
+        let find = |name: &str| query.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
+        if find("info").is_some() {
+            let socket = frame::socket_info().map_or(String::new(), |(port, token)| format!(",\"port\":{port},\"token\":\"{token}\""));
+            return responder.respond(frame::json_response(format!("{{\"stats\":{}{socket}}}", frame::stats_enabled())));
+        }
+        if let Some(line) = find("stat") {
+            eprintln!("VSTAT page {line}");
+            return responder.respond(frame::json_response("{}".into()));
+        }
+        let after = find("after").and_then(|value| value.parse().ok()).unwrap_or(0);
         let response: Response<Vec<u8>> = frame::response(after);
         responder.respond(response)
     });
@@ -672,10 +680,13 @@ pub(crate) mod tests {
 
     /// Plays `location` for `secs` (with the page's frame route counting the pictures), then stops.
     pub(crate) fn play_for(location: &str, secs: u64) -> Played {
+        eprintln!("DBG {:?} play_for: opening", std::time::SystemTime::now());
         open(location.to_string(), 640, 360, 0).unwrap();
+        eprintln!("DBG {:?} play_for: opened", std::time::SystemTime::now());
         let (mut after, mut frames) = (0, 0);
         let started = std::time::Instant::now();
         while started.elapsed() < Duration::from_secs(secs) {
+            eprintln!("DBG {:?} play_for: waiting for a frame after {after}", std::time::SystemTime::now());
             let response = frame::response(after);
             if response.status() == StatusCode::OK {
                 let body = response.body();
@@ -683,7 +694,9 @@ pub(crate) mod tests {
                 frames += 1;
             }
         }
+        eprintln!("DBG {:?} play_for: snapshot", std::time::SystemTime::now());
         let state = snapshot();
+        eprintln!("DBG {:?} play_for: stopping", std::time::SystemTime::now());
         stop_player();
         Played { frames, playing: state.playing, video_width: state.video_width, state: format!("{state:?}") }
     }

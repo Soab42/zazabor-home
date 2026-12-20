@@ -6,6 +6,7 @@ import { errorText, walletApi, type Fdr, type FdrDetail } from "../api";
 import { accountOf, fmt, type Ctx } from "../ctx";
 import { dateKey, parseDate, plain, shortDate, symbolOf, todayKey } from "../format";
 import { chip, detailsEditor, detailsLine, swatches } from "../sheets";
+import { rateChangesBlock, rateNowText } from "./rates";
 
 const percent = (bp: number) => `${(bp / 100).toLocaleString(undefined, { maximumFractionDigits: 2 })}%`;
 
@@ -26,7 +27,7 @@ export function fdrCard(ctx: Ctx, d: FdrDetail, selected: boolean, pick: () => v
   const c = h("div", { class: `wl-account wl-plan wl-c-${f.color}${selected ? " selected" : ""}`, role: "button", tabindex: 0, "aria-pressed": String(selected), onclick: pick },
     h("div", { class: "wl-account-top" },
       chip("lock", f.color, 34),
-      h("div", { class: "wl-account-name" }, h("strong", null, f.name), h("span", null, `FDR · ${percent(f.rateBp)} · ${f.months} months`))),
+      h("div", { class: "wl-account-name" }, h("strong", null, f.name), h("span", null, `FDR · ${percent(f.rateNowBp)} · ${f.months} months`))),
       (() => {
         const a = accountOf(ctx, f.accountId);
         const line = a ? detailsLine(a) : "";
@@ -81,7 +82,7 @@ export function fdrTable(ctx: Ctx, d: FdrDetail): HTMLElement[] {
       h("div", null,
         h("h3", null, `${f.name}: interest`),
         h("p", { class: "wl-card-sub" }, [
-          `${fmt(ctx, f.principalMinor, f.currency)} at ${percent(f.rateBp)} for ${f.months} months`,
+          `${fmt(ctx, f.principalMinor, f.currency)} at ${rateNowText(f.rateBp, f.rateNowBp, f.changes)} for ${f.months} months`,
           `opened ${shortDate(f.startDate)}${f.fundedFrom ? ` from ${accountOf(ctx, f.fundedFrom)?.name ?? "?"}` : ""}`,
           `interest ${PAYOUT_LABEL[f.payout]} into ${to}${f.taxBp ? `, less ${percent(f.taxBp)} source tax` : ""}`,
           f.autoPost ? "posted by itself on the day" : "marked as received by hand",
@@ -93,6 +94,7 @@ export function fdrTable(ctx: Ctx, d: FdrDetail): HTMLElement[] {
       tile("Interest", fmt(ctx, f.netMinor, f.currency), `after ${fmt(ctx, f.taxMinor, f.currency)} tax, over the term`),
       tile("Received", fmt(ctx, f.receivedMinor, f.currency), `${f.posted} of ${f.payments} payments`),
       tile("At maturity", fmt(ctx, f.maturityValueMinor, f.currency), f.interestTo ? "the deposit back" : "the deposit and its interest")),
+    rateChangesBlock(ctx, { kind: "fdr", id: f.id, name: f.name, currency: f.currency, rateBp: f.rateBp, changes: f.changes }),
     h("div", { class: "wl-table-scroll" },
       h("table", { class: "wl-table" },
         h("thead", null, h("tr", null, ...["#", "Date", "Interest", "Tax", "Received", "FDR value", ""].map((t, i) => h("th", { class: i >= 2 && i <= 5 ? "num" : "" }, t)))),

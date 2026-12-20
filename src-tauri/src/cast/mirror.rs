@@ -8,7 +8,7 @@
 use serde::Deserialize;
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -33,8 +33,64 @@ const MAX_PACKET: usize = 8 << 20;
 const MAX_BUFFER: usize = 24 << 20;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// libVLC options for the stream: as little buffering as the network allows.
-const PLAYER_OPTIONS: [&str; 3] = [":network-caching=150", ":demux=ts", ":clock-jitter=0"];
+/// How long a new reader waits for the key frame it asked the phone for, before it starts from
+/// the one the buffer already has (which can be up to a key frame interval old, and libVLC plays
+/// at 1x, so that age would stay as delay).
+const FRESH_KEY_WAIT: Duration = Duration::from_millis(500);
+
+/// libVLC options for the stream: as little buffering as the network allows. `live-caching` and
+/// `network-caching` both set the input's buffer (the stream is a live http one); `clock-synchro=0`
+/// stops libVLC from re-deriving the clock from the first packets, which is where a late start's
+/// delay would otherwise be kept.
+/// libVLC's options for the phone's stream. Decoded on the CPU and never hurried: a frame the
+/// decoder skipped (or the graphics decoder dropped) is one the next frames are drawn from, and the
+/// picture smeared into blocks while the phone animated (seen on a real phone, 2026-11-22).
+const PLAYER_OPTIONS: [&str; 9] = [
+    ":network-caching=100",
+    ":live-caching=100",
+    ":demux=ts",
+    ":clock-jitter=0",
+    ":clock-synchro=0",
+    ":avcodec-hw=none",
+    ":no-avcodec-hurry-up",
+    ":avcodec-skip-frame=0",
+    ":avcodec-skiploopfilter=0",
+];
+
+/// The phone this PC just asked to mirror (Phone Link's Mirror button), by the address its
+/// encrypted link comes from, and when. That phone's hello is answered at once: the user is waiting
+/// for the picture, and waiting for the player first could stall both sides (the player had
+/// nothing to play until the phone streamed, and the phone streamed only once answered; a quick
+/// restart hung on the spinner). Any other connection, or one after the window, waits for the
+/// page's yes as before; the pass is used up by the first matching connection.
+static PC_ASKED: Mutex<Option<(IpAddr, Instant)>> = Mutex::new(None);
+const PC_ASKED_FOR: Duration = Duration::from_secs(30);
+
+/// Phone Link asked the phone at `ip` to mirror here.
+pub fn expect_phone(ip: IpAddr) {
+    *lock(&PC_ASKED) = Some((ip, Instant::now()));
+}
+
+/// True (once) when `peer` is the phone just asked to mirror.
+fn pc_asked(peer: Option<IpAddr>) -> bool {
+    let mut slot = lock(&PC_ASKED);
+    match (*slot, peer) {
+        (Some((ip, at)), Some(peer)) if same_ip(ip, peer) && at.elapsed() < PC_ASKED_FOR => {
+            *slot = None;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// IPv4 and its IPv6-mapped form count as one address.
+fn same_ip(a: IpAddr, b: IpAddr) -> bool {
+    let plain = |ip: IpAddr| match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(IpAddr::V6(v6)),
+        v4 => v4,
+    };
+    plain(a) == plain(b)
+}
 
 /// Listens for phones; returns the TCP port.
 pub fn start(generation: u64) -> Result<u16, String> {
@@ -104,7 +160,8 @@ const FLAG_KEY: u8 = 1;
 const FLAG_CONFIG: u8 = 2;
 
 fn serve_phone(stream: TcpStream, generation: u64, player_port: u16) {
-    let peer = stream.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default();
+    let peer_ip = stream.peer_addr().ok().map(|a| a.ip());
+    let peer = peer_ip.map(|ip| ip.to_string()).unwrap_or_default();
     let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(HELLO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
@@ -138,10 +195,14 @@ fn serve_phone(stream: TcpStream, generation: u64, player_port: u16) {
             ..Default::default()
         },
     );
-    if let Err(reason) = wait_for_answer(session, generation, &phone) {
-        answer(&mut phone, Err(&reason));
-        super::stop(session);
-        return;
+    // A mirror this PC asked for streams straight away (the player joins at the next key frame);
+    // one the phone started waits for the page's yes.
+    if !pc_asked(peer_ip) {
+        if let Err(reason) = wait_for_answer(session, generation, &phone) {
+            answer(&mut phone, Err(&reason));
+            super::stop(session);
+            return;
+        }
     }
     if !answer(&mut phone, Ok(())) {
         super::stop(session);
@@ -416,6 +477,33 @@ impl Feed {
         self.changed.notify_all();
     }
 
+    /// Moves `reader` to the first key frame that arrived after `since` (a `Feed::end` from when it
+    /// joined), waiting up to `wait` for one. Without one the reader keeps its old start. True if
+    /// it moved.
+    fn restart_at_fresh_key(&self, reader: u64, since: u64, wait: Duration) -> bool {
+        let deadline = Instant::now() + wait;
+        let mut inner = lock(&self.inner);
+        loop {
+            if let Some(key) = inner.key.filter(|&k| k >= since && k >= inner.first) {
+                match inner.readers.iter_mut().find(|r| r.0 == reader) {
+                    Some(slot) => slot.1 = key,
+                    None => return false,
+                }
+                return true;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if inner.closed || left.is_zero() {
+                return false;
+            }
+            inner = self.changed.wait_timeout(inner, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+
+    /// The sequence number the next chunk gets.
+    fn next_seq(&self) -> u64 {
+        lock(&self.inner).end()
+    }
+
     /// A new reader, starting at the latest key frame (or live, if it's gone).
     fn join(&self) -> u64 {
         let mut inner = lock(&self.inner);
@@ -488,17 +576,36 @@ fn serve_player(mut stream: TcpStream, generation: u64) {
         return;
     }
     let _ = stream.set_nodelay(true);
+    let debug = std::env::var_os("ZAZABOR_MIRROR_DEBUG").is_some();
+    if debug {
+        eprintln!("[mirror] player joined {path}");
+    }
+    let since = feed.next_seq();
     let reader = feed.join();
     feed.want_key.store(true, Ordering::SeqCst);
+    // The picture should be what the phone shows now, not up to a key frame interval ago.
+    let fresh = feed.restart_at_fresh_key(reader, since, FRESH_KEY_WAIT);
+    if debug {
+        eprintln!("[mirror] fresh key: {fresh}");
+    }
+    let (mut sent, mut told) = (0usize, Instant::now());
     while super::alive(generation) {
         match feed.next(reader, Duration::from_secs(1)) {
             Ok(chunks) => {
                 if chunks.iter().any(|c| stream.write_all(c).is_err()) {
                     break;
                 }
+                sent += chunks.iter().map(|c| c.len()).sum::<usize>();
+                if debug && told.elapsed() >= Duration::from_secs(2) {
+                    eprintln!("[mirror] {sent} bytes to the player");
+                    told = Instant::now();
+                }
             }
             Err(()) => break,
         }
+    }
+    if debug {
+        eprintln!("[mirror] player left after {sent} bytes");
     }
     feed.leave(reader);
     let _ = stream.shutdown(Shutdown::Both);
@@ -892,6 +999,17 @@ fn crc32_mpeg(data: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_asked_phone_skips_the_wait_and_only_once() {
+        let phone: IpAddr = "192.168.0.108".parse().unwrap();
+        let other: IpAddr = "192.168.0.50".parse().unwrap();
+        expect_phone(phone);
+        assert!(!pc_asked(Some(other)), "another device on the network");
+        assert!(!pc_asked(None));
+        assert!(pc_asked(Some("::ffff:192.168.0.108".parse().unwrap())), "the phone, over IPv6-mapped");
+        assert!(!pc_asked(Some(phone)), "the pass is used up");
+    }
     use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::sync::OnceLock;
@@ -1159,6 +1277,34 @@ mod tests {
         assert!(feed.next(reader, Duration::ZERO).is_err());
     }
 
+    #[test]
+    fn a_new_reader_waits_for_the_key_frame_it_asked_for() {
+        let feed = Arc::new(Feed::new(1000));
+        feed.push(vec![1; 10], true);
+        feed.push(vec![2; 10], false);
+        let since = feed.next_seq();
+        let reader = feed.join();
+        // No fresh key frame in time: the old one stays the start.
+        assert!(!feed.restart_at_fresh_key(reader, since, Duration::from_millis(30)));
+        // A delta frame is no help; the key frame that follows is the start.
+        let pusher = {
+            let feed = feed.clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(50));
+                feed.push(vec![3; 10], false);
+                feed.push(vec![4; 10], true);
+                feed.push(vec![5; 10], false);
+            })
+        };
+        assert!(feed.restart_at_fresh_key(reader, since, Duration::from_secs(5)));
+        pusher.join().unwrap();
+        let got: Vec<u8> = feed.next(reader, Duration::ZERO).unwrap().iter().map(|c| c[0]).collect();
+        assert_eq!(got, [4, 5]);
+        // A reader that already has a key frame newer than `since` moves at once.
+        let late = feed.join();
+        assert!(feed.restart_at_fresh_key(late, since, Duration::ZERO));
+    }
+
     // ---- the protocol, end to end ----
 
     struct Phone {
@@ -1226,7 +1372,7 @@ mod tests {
         let (session, url) = wait_for_session(from, Duration::from_secs(5)).unwrap();
         assert!(url.starts_with("http://127.0.0.1:") && url.ends_with(".ts"));
         let options = super::super::media_options(&url);
-        assert!(options.iter().any(|o| o == ":network-caching=150"));
+        assert_eq!(options, PLAYER_OPTIONS.map(String::from).to_vec(), "the stream plays with the low-latency options");
         {
             let slot = lock(&super::super::SESSION);
             let s = slot.as_ref().unwrap();

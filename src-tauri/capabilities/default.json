@@ -1,14 +1,16 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permissions for the main window, the extra windows it opens, the note windows and the clipboard popup",
+  "description": "Permissions for the main window, the extra windows it opens, the note windows, the clipboard popup and the remote-control question and pill",
   "windows": [
     "main",
     "window-*",
     "note-*",
     "clipboard-*",
     "recorder",
-    "recorder-*"
+    "recorder-*",
+    "alerts",
+    "remote-ui-*"
   ],
   "permissions": [
     "core:default",
@@ -22,6 +24,8 @@
     "core:window:allow-outer-position",
     "core:window:allow-set-position",
     "core:window:allow-start-dragging",
+    "core:window:allow-set-decorations",
+    "core:window:allow-is-decorated",
     "core:window:allow-set-focus",
     "core:window:allow-start-resize-dragging",
     "core:window:allow-unmaximize",

@@ -9,6 +9,7 @@ import "../time/time-module.css";
 import { errorText, onWalletChanged, walletApi, type WalletState } from "./api";
 import { hideTip } from "./charts";
 import { createCalculator } from "./calculator";
+import { desktopSync } from "./devices";
 import { ACCOUNT_KIND_ICON, fmt, type Ctx, type ViewId } from "./ctx";
 import { addMonths, monthLabel, setCurrencies, thisMonth } from "./format";
 import { quickAdd } from "./quickadd";
@@ -122,7 +123,9 @@ export const createWalletModule: ModuleFactory = (shell) => {
       ]);
     },
   }, icon("chevronDown", 13));
-  const bar = h("header", { class: "wl-bar" }, h("div", { class: "wl-heading" }, title, stepper), quick.el, calcButton, hideButton, h("div", { class: "wl-new" }, newButton, newMore));
+  // On the computer: sync with the phone (the phone app puts its own Sync button here).
+  const sync = document.documentElement.classList.contains("phone") ? null : desktopSync();
+  const bar = h("header", { class: "wl-bar" }, h("div", { class: "wl-heading" }, title, stepper), quick.el, calcButton, hideButton, sync?.el ?? null, h("div", { class: "wl-new" }, newButton, newMore));
   const scroll = h("div", { class: "wl-scroll" });
   const main = h("div", { class: "wl-main" }, bar, scroll);
   const el = h("section", { class: "wallet-module" }, side, main);
@@ -287,6 +290,7 @@ export const createWalletModule: ModuleFactory = (shell) => {
       clearTimeout(soon);
       hideTip();
       calculator.dispose();
+      sync?.stop();
       for (const u of unlisten) void u.then((fn) => fn());
       el.remove();
     },

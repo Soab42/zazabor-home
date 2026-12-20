@@ -59,6 +59,13 @@ pub trait Host: Send + Sync + 'static {
     fn desktop(&self, _title: &str, _body: &str, _icon: &str, _open: Value) {}
     /// The phone shared its clipboard.
     fn set_clipboard(&self, _text: &str) {}
+    /// A text arrived: shows it as an alert (a toast that can reply and call). False when the app
+    /// has no such alerts, and the desktop notification is used instead.
+    fn alert_sms(&self, _phone_id: &str, _from: &str, _number: &str, _body: &str, _thread: &Value) -> bool {
+        false
+    }
+    /// The Link app's view of a call changed (`call.state` with the phone's id).
+    fn call_state(&self, _call: &Value) {}
 }
 
 /// The link's clocks (shorter in the tests).
@@ -92,6 +99,8 @@ pub struct Phone {
     /// What the phone calls itself (its Bluetooth name).
     pub device_name: String,
     pub connected: bool,
+    /// Connected through the internet path (`remote::anywhere`), not the local network.
+    pub internet: bool,
     pub last_seen: i64,
     pub battery: Option<i64>,
     pub charging: bool,
@@ -308,6 +317,11 @@ impl Hub {
 
     // ---- connections (called by the link)
 
+    /// Every phone connected now.
+    pub fn links(&self) -> Vec<Arc<Link>> {
+        lock(&self.links).values().cloned().collect()
+    }
+
     pub fn link(&self, phone_id: &str) -> Option<Arc<Link>> {
         lock(&self.links).get(phone_id).filter(|l| !l.is_closed()).cloned()
     }
@@ -334,6 +348,10 @@ impl Hub {
         }
         lock(&self.live).entry(id.clone()).or_default();
         self.emit_changed();
+        // Where to find this PC away from home (only said while that path is on).
+        if crate::remote::anywhere::link_url().is_some() {
+            crate::remote::anywhere::tell(link);
+        }
         // Fill the cache from the phone, off the reader thread.
         let hub = self.clone();
         std::thread::spawn(move || hub.refresh(&id, &caps));
@@ -433,7 +451,23 @@ impl Hub {
                         call["name"] = name.into();
                     }
                 }
+                self.host.call_state(&call);
                 self.emit("phone-call-state", call);
+            }
+            // The phone asks to see and control this PC (it waits on the user's answer, so off this thread).
+            "remote.start" | "remote.stop" => {
+                if let Some(l) = self.link(id) {
+                    crate::remote::on_message(l, msg);
+                }
+            }
+            // The phone says control of its screen began or ended.
+            "control.state" => {
+                let mut state = msg.clone();
+                if let Some(o) = state.as_object_mut() {
+                    o.remove("t");
+                    o.insert("phoneId".into(), id.into());
+                }
+                self.emit("phone-control-state", state);
             }
             "file.offer" => self.transfers.offered(self, link, &msg),
             "file.end" => self.transfers.ended(self, id, &msg),
@@ -464,9 +498,12 @@ impl Hub {
             return;
         }
         let number = str_of(&msg, "address").unwrap_or_default();
-        let from = self.with_db(|c| store::contact_name(c, phone_id, &number)).ok().flatten().unwrap_or(number);
+        let from = self.with_db(|c| store::contact_name(c, phone_id, &number)).ok().flatten().unwrap_or_else(|| number.clone());
         let body = str_of(&msg, "body").unwrap_or_default();
         let thread = msg.get("threadId").cloned().unwrap_or_default();
+        if self.host.alert_sms(phone_id, &from, &number, &body, &thread) {
+            return;
+        }
         self.host.desktop(&from, &body, "phone", json!({"phoneId": phone_id, "tab": "messages", "threadId": thread}));
     }
 
@@ -514,6 +551,7 @@ impl Hub {
                 let unread_sms = self.with_db(|c| store::unread(c, &p.phone_id)).unwrap_or(0);
                 Phone {
                     connected,
+                    internet: connected && self.link(&p.phone_id).is_some_and(|l| l.via_internet),
                     last_seen: if connected { crate::notes::now() } else { p.last_seen },
                     battery: status.get("battery").and_then(Value::as_i64),
                     charging: status.get("charging").and_then(Value::as_bool).unwrap_or(false),
@@ -714,6 +752,16 @@ impl Hub {
         Ok(photos)
     }
 
+    /// One photo (a video's frame for a video) at up to `max` px, as a `data:` URL, for the viewer
+    /// and the slideshow. None when the phone couldn't make one small enough.
+    pub fn photo_view(&self, phone_id: &str, uri: &str, max: u32) -> Result<Option<String>, String> {
+        if !uri.starts_with("content://media/") {
+            return Err("That isn't one of the phone's photos.".into());
+        }
+        let answer = self.need(phone_id)?.request(json!({"t": "photo.view", "uri": uri, "max": max.clamp(256, 2048)}), self.timing.request)?;
+        Ok(data_url("image/jpeg", answer.get("jpeg").and_then(Value::as_str)))
+    }
+
     pub fn files(&self, phone_id: &str, path: &str) -> Result<Vec<Value>, String> {
         let answer = self.need(phone_id)?.request(json!({"t": "files.list", "path": path}), self.timing.listing)?;
         Ok(answer.get("entries").and_then(Value::as_array).cloned().unwrap_or_default())
@@ -756,7 +804,15 @@ impl Hub {
         if let Some(port) = port.filter(|p| *p != 0) {
             msg["port"] = port.into();
         }
-        self.need(phone_id)?.request(msg, self.timing.listing)?;
+        let link = self.need(phone_id)?;
+        if link.via_internet {
+            return Err("Mirroring needs the phone on the same network as this PC for now.".into());
+        }
+        link.request(msg, self.timing.listing)?;
+        // Only this phone's mirror connection, from the address its link comes from, skips the wait.
+        if let Some(ip) = link.peer_ip() {
+            crate::cast::mirror::expect_phone(ip);
+        }
         Ok(())
     }
 
@@ -925,6 +981,14 @@ impl Host for AppHost {
         });
     }
 
+    fn alert_sms(&self, phone_id: &str, from: &str, number: &str, body: &str, thread: &Value) -> bool {
+        crate::alerts::sms(phone_id, from, number, body, thread)
+    }
+
+    fn call_state(&self, call: &Value) {
+        crate::alerts::phone_app_call(call);
+    }
+
     fn set_clipboard(&self, text: &str) {
         let Some(app) = APP.get() else { return };
         *lock(&FROM_PHONE) = Some(text.to_string());
@@ -1033,6 +1097,21 @@ pub fn phone_named(name: &str) -> Option<(String, String, bool)> {
     let p = hub.phone_named(name)?;
     let connected = hub.is_connected(&p.phone_id);
     Some((p.phone_id, p.name, connected))
+}
+
+/// Sends a text through a phone (the alerts' inline reply and "can't talk now" messages).
+pub fn send_sms(phone_id: &str, to: Vec<String>, body: &str) -> Result<(), String> {
+    hub().ok_or("Phone Link didn't start.")?.sms_send(phone_id, to, body)
+}
+
+/// Marks a thread read, here and on the phone.
+pub fn mark_read(phone_id: &str, thread_id: Value) -> Result<(), String> {
+    hub().ok_or("Phone Link didn't start.")?.sms_read(phone_id, thread_id)
+}
+
+/// A phone connected over the Wi-Fi link now (the first), for calls that arrive without saying which.
+pub fn connected_phone() -> Option<String> {
+    hub()?.state().phones.into_iter().find(|p| p.connected).map(|p| p.phone_id)
 }
 
 /// A caller's name from the cached contacts of `phone_id` (or any paired phone).
@@ -1164,6 +1243,11 @@ pub async fn phone_notif_action(phone_id: String, key: Value, action: u32, text:
 #[tauri::command]
 pub async fn phone_photos(phone_id: String, offset: u32, limit: u32) -> Result<Vec<Value>, String> {
     private(move |h| h.photos(&phone_id, offset, limit)).await
+}
+
+#[tauri::command]
+pub async fn phone_photo_view(phone_id: String, uri: String, max: u32) -> Result<Option<String>, String> {
+    private(move |h| h.photo_view(&phone_id, &uri, max)).await
 }
 
 #[tauri::command]

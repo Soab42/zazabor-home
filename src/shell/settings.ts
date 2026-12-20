@@ -4,7 +4,12 @@ import { open as openDialog } from "../shared/dialog";
 import { clipboardCategory } from "../clipboard/settings";
 import { walletCategory } from "../modules/wallet/settings";
 import { mailCategory } from "../modules/mail/settings";
+import { alertsCategory } from "../alerts/settings";
+import { meetCategory } from "../modules/meet/settings";
+import { messagesCategory } from "../modules/messages/settings";
 import { phoneCategory } from "../modules/phone/settings";
+import { tvCategory } from "../modules/tv/settings";
+import { phoneAppsCategory } from "./phone-apps";
 import { photoCategory } from "../modules/studio/photo/settings-page";
 import { pdfCategory } from "../modules/office/pdf/settings";
 import { aiCategory } from "../shared/ai/settings";
@@ -33,6 +38,10 @@ export interface SettingsHost {
   /** Saves the config and tells the modules to re-read it. */
   configChanged(): void;
   setFeature(id: ModuleId, on: boolean): void;
+  /** Widens or folds the sidebar. */
+  setRailExpanded(on: boolean): void;
+  /** "Show sections as separate apps" changed: the app menu entries follow. */
+  sectionAppsChanged(): void;
   lockMode(): LockMode;
   openLockSettings(): void;
   lockNow(): void;
@@ -96,6 +105,32 @@ function sliderRow(label: string, min: number, max: number, step: number, get: (
 }
 
 const textValue = (text: string) => h("span", { class: "st-value" }, text);
+
+/** Who made Zazabor Home (About). */
+const CREATOR = "Soab Mahmud Syfuddhin";
+const WEBSITE = "https://soab42.github.io/zazabor-content/";
+const GITHUB = "https://github.com/Soab42/zazabor-home";
+
+/** A row that opens a web page in the default browser. */
+function linkRow(label: string, url: string, shown: string): SettingsRow {
+  const button = h("button", { class: "btn small", type: "button", title: url }, shown);
+  button.addEventListener("click", () => void invoke("fs_open_default", { path: url }).catch(() => undefined));
+  return plainRow(label, button);
+}
+
+/** About → Links: the landing page, the source on GitHub, and where the phone apps are. */
+function linksGroup(): SettingsGroup {
+  return {
+    title: "Links",
+    rows: [
+      linkRow("Website", WEBSITE, "soab42.github.io/zazabor-content"),
+      linkRow("Source code", GITHUB, "GitHub: Soab42/zazabor-home"),
+      linkRow("Releases", `${GITHUB}/releases`, "All versions"),
+      plainRow("Phone apps", textValue("Settings → Phone apps has QR codes to install them")),
+      plainRow("Created by", textValue(CREATOR)),
+    ],
+  };
+}
 
 /** Shows an error from the backend in a value field. */
 function alertText(el: HTMLElement, err: unknown) {
@@ -312,11 +347,13 @@ export class Settings {
   private buildCategories(): Category[] {
     const { config } = this.host;
     return [
-      { id: "general", title: "General", icon: "settings", section: "App", groups: [...this.appearance.general(), defaultAppsGroup(), this.helpGroup()] },
+      { id: "general", title: "General", icon: "settings", section: "App", ...this.generalParts() },
       { id: "appearance", title: "Appearance", icon: "palette", section: "App", groups: this.appearance.appearance() },
       this.featuresCategory(),
       this.privacyCategory(),
       aiCategory(),
+      alertsCategory(this.host),
+      phoneAppsCategory(),
       { id: "keyboard", title: "Keyboard", icon: "terminal", section: "App", groups: keyboardGroups(config) },
       {
         id: "files", title: "Files", icon: "folder", section: "Modules",
@@ -343,6 +380,9 @@ export class Settings {
       walletCategory(this.host),
       mailCategory(this.host),
       phoneCategory(this.host),
+      meetCategory(this.host),
+      messagesCategory(this.host),
+      tvCategory(this.host),
       pdfCategory(),
       photoCategory(this.host),
       videoEditorCategory(),
@@ -351,6 +391,24 @@ export class Settings {
       ...videoCategories(this.host),
       this.aboutCategory(),
     ];
+  }
+
+  /** General's groups, with the sidebar and section-app switches (kept in step with Ctrl+Alt+B and the rail). */
+  private generalParts(): Pick<Category, "groups" | "refresh"> {
+    const { config } = this.host;
+    const wide = toggleRow("Wide sidebar", "Show each section's name beside its icon (Ctrl+Alt+B). Drag sections, or right-click them, to reorder.", () => config.rail.expanded, (on) => this.host.setRailExpanded(on));
+    const apps = toggleRow("Show sections as separate apps in the app menu", "Files, Gallery, Video and the others each get an entry of their own in your desktop's app search, opening that section in its own window.", () => config.sectionApps, (on) => {
+      config.sectionApps = on;
+      this.host.configChanged();
+      this.host.sectionAppsChanged();
+    });
+    return {
+      groups: [...this.appearance.general(), { title: "Sidebar", rows: [wide.row, apps.row] }, defaultAppsGroup(), this.helpGroup()],
+      refresh: () => {
+        wide.input.checked = config.rail.expanded;
+        apps.input.checked = config.sectionApps;
+      },
+    };
   }
 
   private featuresCategory(): Category {
@@ -516,8 +574,9 @@ export class Settings {
         h("img", { src: "/logo.svg", alt: "", width: 64, height: 64 }),
         h("h2", null, "Zazabor Home"),
         h("p", { class: "muted" }, "Files, photos and video in one calm place."),
-        h("div", { class: "st-about-version" }, "Version ", this.version)),
-      groups: [this.helpGroup(), feedbackGroup(), ...updateGroups(this.host.config, () => this.host.configChanged()), {
+        h("div", { class: "st-about-version" }, "Version ", this.version),
+        h("div", { class: "st-about-creator" }, "Created by ", h("strong", null, CREATOR))),
+      groups: [this.helpGroup(), linksGroup(), feedbackGroup(), ...updateGroups(this.host.config, () => this.host.configChanged()), {
         title: "Credits",
         rows: [
           plainRow("Built with", textValue("Tauri 2, TypeScript and WebGL")),
